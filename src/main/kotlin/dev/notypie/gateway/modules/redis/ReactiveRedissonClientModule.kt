@@ -150,7 +150,10 @@ class ReactiveRedissonClientModule(
             .onFailure { ex ->
                 countRedisFailure("scanKeys")
                 logger.error { "Failed to scan keys pattern=$pattern, exception=${ex.message}" }
-            }.getOrElse { emptyList() }
+                // Deliberately NOT swallowed. Returning an empty list would render a Redis outage
+                // as `count: 0`, indistinguishable from a genuinely empty blacklist — an operator
+                // would read "nothing is blocked" when the truth is "we cannot tell".
+            }.getOrThrow()
 
     private fun countRedisFailure(operation: String) {
         meterRegistry

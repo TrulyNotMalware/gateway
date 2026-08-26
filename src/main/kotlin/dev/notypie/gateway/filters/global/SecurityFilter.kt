@@ -141,7 +141,9 @@ class SecurityFilter(
             val isBlacklisted =
                 async {
                     if (config.enableBlacklist) {
-                        blacklistService.isAnyBlacklisted(ip = clientIp, userId = userId)
+                        // apiKey is the allowlist-validated value, so a blacklisted key is
+                        // enforced here rather than only being storable via the admin endpoint.
+                        blacklistService.isAnyBlacklisted(ip = clientIp, userId = userId, apiKey = apiKey)
                     } else {
                         false
                     }

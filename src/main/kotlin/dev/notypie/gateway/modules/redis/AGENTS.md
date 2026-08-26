@@ -65,9 +65,15 @@ the key's TTL ran out. It used to add to the stale entry and keep its past deadl
 so a misconfigured deployment fails in the startup log rather than on the first Redis hiccup.
 
 **`scanKeys` is admin-only.** It backs the blacklist listing and is SCAN-based (Redisson iterates
-every master on a cluster) with a `take(limit)` bound. Never call it from the request path — it
-walks the keyspace. `InMemoryModule` implements it with a small `*`/`?` glob translation and drops
-entries whose TTL has already passed.
+every master on a cluster), with the limit carried into the SCAN through `KeysScanOptions`. Never
+call it from the request path — it walks the keyspace. `InMemoryModule` implements it with a small
+`*`/`?` glob translation and drops entries whose TTL has already passed.
+
+**`scanKeys` propagates its failure** rather than degrading to an empty list, joining `exists` as
+the second deliberate exception to the quiet-degradation rule. `count: 0` for a Redis outage is
+indistinguishable from a genuinely empty blacklist, and an operator would read "nothing is
+blocked" when the truth is "we cannot tell". `BlacklistEndpoint` catches it and reports an error
+field.
 
 **Redis failures are counted, not just logged.** `increment`, `remainingTtl` and `scanKeys` bump
 `gateway.redis.operation.failures{operation,failureMode}` on the fallback path. This matters most
