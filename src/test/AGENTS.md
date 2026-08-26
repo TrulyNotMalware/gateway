@@ -26,6 +26,7 @@ testing — no Spring context, no Testcontainers, and no live Redis.
 | `service/RateLimitServiceSpec.kt` | Limit thresholds, `checkMultipleRateLimits` selection, `RateLimitResult.tighter` |
 | `service/BlacklistServiceSpec.kt` | Per-type keys, `isAnyBlacklisted` |
 | `controllers/FallbackControllerSpec.kt` | 503 status and body shape |
+| `endpoints/BlacklistEndpointSpec.kt` | Admin add / remove / list, type parsing, list truncation |
 
 ## For AI Agents
 
