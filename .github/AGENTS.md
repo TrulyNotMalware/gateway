@@ -11,7 +11,7 @@ Dependabot configuration and the three GitHub Actions workflows. There is no CI 
 
 | File | Description |
 |------|-------------|
-| `dependabot.yml` | Weekly updates for `gradle`, `github-actions` and `docker` (the Dockerfile base image), 5 open PRs max each. The `docker` entry ignores semver-major `eclipse-temurin` updates: the runtime stays on the 25 LTS line |
+| `dependabot.yml` | Weekly updates for `gradle` (10 open PRs max), `github-actions` and `docker` (the Dockerfile base image; 5 each). The `gradle` entry groups the Kotlin Gradle plugins into one PR. The `docker` entry ignores semver-major `eclipse-temurin` updates: the runtime stays on the 25 LTS line |
 | `workflows/security.yaml` | Submits the resolved Gradle dependency graph to GitHub |
 | `workflows/lint.yaml` | `./gradlew ktlintCheck` |
 | `workflows/simple_test_action.yaml` | `./gradlew test` with `dorny/paths-filter` gating |
@@ -61,7 +61,7 @@ can be run on demand from the Actions tab; the other two require a push to a mat
 ## Dependencies
 
 ### External
-- `actions/checkout@v7`, `actions/setup-java@v5`, `actions/upload-artifact@v7`
+- `actions/checkout@v7`, `actions/setup-java@v6`, `actions/upload-artifact@v7`
 - `gradle/actions/dependency-submission@v6`, `dorny/paths-filter@v4`
 
 <!-- MANUAL: -->

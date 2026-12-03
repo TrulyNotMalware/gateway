@@ -3,8 +3,8 @@ import org.jlleitschuh.gradle.ktlint.tasks.GenerateReportsTask
 import org.springframework.boot.gradle.plugin.SpringBootPlugin
 
 plugins {
-    kotlin("jvm") version "2.4.10"
-    kotlin("plugin.spring") version "2.4.10"
+    kotlin("jvm") version "2.4.21"
+    kotlin("plugin.spring") version "2.4.21"
     id("org.springframework.boot") version "4.2.0"
     id("io.spring.dependency-management") version "1.1.7"
     id("org.jlleitschuh.gradle.ktlint") version "14.2.0"
@@ -19,11 +19,11 @@ version = "alpha"
 // kotlinx-coroutines follows the Boot BOM: io.spring.dependency-management overrode the separate
 // coroutines BOM anyway (on Boot 4.1: 1.11.0 -> 1.10.2; Boot 4.2 manages 1.11.0 itself).
 extra["springCloudVersion"] = "2026.0.0"
-extra["kotestVersion"] = "6.2.0"
-extra["mockkVersion"] = "1.14.11"
+extra["kotestVersion"] = "6.2.7"
+extra["mockkVersion"] = "1.14.12"
 extra["redissonVersion"] = "4.6.0"
-extra["reactorKotlinExtensionVersion"] = "1.3.1"
-extra["kotlinLoggingVersion"] = "8.0.4"
+extra["reactorKotlinExtensionVersion"] = "1.3.3"
+extra["kotlinLoggingVersion"] = "8.0.7"
 
 val springCloudVersion = extra["springCloudVersion"] as String
 val kotestVersion = extra["kotestVersion"] as String
@@ -113,6 +113,20 @@ tasks.withType<Test> {
         "--add-opens",
         "java.base/java.util=ALL-UNNAMED",
     )
+}
+
+// ktlint has to run on the Kotlin compiler its own release was built against. The Boot BOM's
+// kotlin.version follows the Kotlin plugin, and io.spring.dependency-management applies it to
+// every configuration — including the ones the ktlint plugin resolves its engine from. From Kotlin
+// 2.4.20 on that breaks every ktlint task ("KtLint failed to parse file", caused by "Extensions
+// storage is not registered"; JLLeitschuh/ktlint-gradle#1116). Hand those configurations back the
+// Kotlin versions ktlint's own POMs ask for.
+configurations.matching { it.name.startsWith("ktlint") }.configureEach {
+    resolutionStrategy.eachDependency {
+        if (requested.group == "org.jetbrains.kotlin") {
+            requested.version?.let { useVersion(it) }
+        }
+    }
 }
 
 tasks.withType<GenerateReportsTask> {
