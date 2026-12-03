@@ -4,7 +4,17 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
-    open-pull-requests-limit: 5
+    # 5 hid updates: once five PRs were open, further updates were dropped without a PR
+    # (2026-12-03: mockk, kotest, redisson and kotlin-logging never got one).
+    open-pull-requests-limit: 10
+    groups:
+      # The Kotlin Gradle plugins must move together: as separate PRs they touch adjacent lines
+      # and conflict (#22/#23). Patterns match the names Dependabot parses from the
+      # kotlin("…") shorthand — "jvm", "plugin.spring" — not the org.jetbrains.kotlin.* plugin ids.
+      kotlin:
+        patterns:
+          - "jvm"
+          - "plugin.*"
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
