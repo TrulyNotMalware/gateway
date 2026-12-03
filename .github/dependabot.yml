@@ -4,8 +4,9 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
-    # 5 hid updates: once five PRs were open, further updates were dropped without a PR
-    # (2026-12-03: mockk, kotest, redisson and kotlin-logging never got one).
+    # Raised from 5. On 2026-12-03, with five PRs open in this repo, a run picked four more
+    # updates (mockk, kotest, redisson, kotlin-logging) that never became PRs. The limit is the
+    # likely cause; the job log does not name one.
     open-pull-requests-limit: 10
     groups:
       # The Kotlin Gradle plugins must move together: as separate PRs they touch adjacent lines
