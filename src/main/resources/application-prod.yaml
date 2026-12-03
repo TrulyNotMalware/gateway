@@ -148,7 +148,13 @@ spring:
 server:
   port: 8080
   shutdown: graceful
-  forward-headers-strategy: none
+  # Must stay explicit: unset, Boot deduces the strategy from the cloud platform and on Kubernetes
+  # lets the web server trust client-supplied Forwarded / X-Forwarded-* headers.
+  # (Renamed from server.forward-headers-strategy, deprecated in Boot 4.2 for removal in 4.4.)
+  request:
+    header:
+      forwarded:
+        strategy: none
 
   compression:
     enabled: true

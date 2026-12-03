@@ -50,8 +50,12 @@ NetworkPolicy together, or neither. Narrowing to the real pod CIDR is preferred.
   upload route). Raising one without the others produces a breaker trip instead of a slow success.
 - `prod` deliberately omits the `gateway` actuator endpoint — a full route dump is recon surface
   with no consumer. `health.show-details` is `never` in prod, `always` in local.
-- `forward-headers-strategy: none` in both profiles: `XForwardedRemoteAddressResolver` handles XFF,
-  and letting the framework also parse it would double-process the header.
+- `server.request.header.forwarded.strategy: none` in both profiles: `XForwardedRemoteAddressResolver`
+  handles XFF, and letting the framework also parse it would double-process the header. Keep it
+  explicit — left unset, Boot deduces the strategy from the cloud platform, and on Kubernetes the web
+  server then trusts client-supplied `Forwarded` / `X-Forwarded-*` headers. The older
+  `server.forward-headers-strategy` key is deprecated since Boot 4.2 (removal in 4.4); setting both
+  keys fails startup, so rename rather than add.
 - `${...}` placeholders (`PRJ_BE_URI`, `PRJ_DOK_ORIGINS`, `PROD_HTTP_CLIENT_*`) are supplied by
   `k8s/configmap.yaml`. Adding one here means adding it there or the context fails to start.
 - `app.config.jwt.issuers` is `[]` in `application-prod.yaml` on purpose — the real list arrives as

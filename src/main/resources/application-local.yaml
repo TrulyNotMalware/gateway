@@ -38,7 +38,10 @@ spring:
 server:
   port: 8080
   shutdown: graceful
-  forward-headers-strategy: none
+  request:
+    header:
+      forwarded:
+        strategy: none
 
 management:
   endpoints:
