@@ -75,7 +75,7 @@ and github-actions bumps are not). Anything merged straight to `main` is unverif
 ### External
 - Spring Boot 4.2.0 / Spring Cloud 2026.0.0 — `spring-cloud-starter-gateway-server-webflux`
 - Spring Security + `oauth2-resource-server` — multi-issuer JWT verification
-- Redisson 4.6.0 — reactive Redis client (standalone + cluster)
+- Redisson 4.8.0 — reactive Redis client (standalone + cluster)
 - Resilience4j (`spring-cloud-starter-circuitbreaker-reactor-resilience4j`) — per-route breakers
 - Micrometer + Prometheus registry — metrics on the management port
 - Jackson 3.x (`tools.jackson`) only — app code and Redisson's `JsonJackson3Codec`; classic Jackson 2.x
