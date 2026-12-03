@@ -17,7 +17,7 @@ backend breaks the trust model.
 
 | File | Description |
 |------|-------------|
-| `build.gradle.kts` | Kotlin JVM 2.4.10 + Spring Boot 4.2.0 + ktlint 14.2.0; Java 25 toolchain (Adoptium); BOM-driven dependency versions |
+| `build.gradle.kts` | Kotlin JVM 2.4.21 + Spring Boot 4.2.0 + ktlint 14.2.0; Java 25 toolchain (Adoptium); BOM-driven dependency versions |
 | `settings.gradle.kts` | Single-module build, `rootProject.name = "gateway"` |
 | `gradle.properties` | Git-ignored and per machine: written by `gradle-config/apply.sh` from an OS preset (daemon JVM args, configuration cache, parallel, build cache). CI runs without one |
 | `Dockerfile` | `eclipse-temurin:25.0.5.1_2-jre-alpine`, copies `build/libs/gateway-alpha.jar`, exec-form ENTRYPOINT so SIGTERM reaches the JVM |
@@ -33,7 +33,7 @@ backend breaks the trust model.
 | `src/` | Kotlin sources, config, and k8s manifests (see `src/AGENTS.md`) |
 | `.github/` | Dependabot config and CI workflows (see `.github/AGENTS.md`) |
 | `gradle-config/` | OS-specific `gradle.properties` presets and installer (see `gradle-config/AGENTS.md`) |
-| `gradle/` | Gradle wrapper (9.7.0) — regenerate only via `./gradlew wrapper` |
+| `gradle/` | Gradle wrapper (9.9.3) — regenerate only via `./gradlew wrapper` |
 
 ## For AI Agents
 
@@ -43,6 +43,9 @@ backend breaks the trust model.
 - Never hand-edit `gradle/wrapper/*` or `gradlew*`; those come from Dependabot or `./gradlew wrapper`.
   `.gitattributes` declares `*.bat text eol=crlf`, so a `gradlew.bat` committed with CRLF blobs
   shows up permanently dirty — fix with `git add --renormalize`, not by editing the file.
+- ktlint runs on the Kotlin compiler its own release was built for: `build.gradle.kts` undoes the
+  Boot BOM's `kotlin.version` for the `ktlint*` configurations. Without that block every ktlint
+  task fails with `KtLint failed to parse file` once the Kotlin plugin is 2.4.20 or newer.
 - The Java toolchain is pinned to **25 / Adoptium**. Gradle will refuse to build against another
   vendor; install Temurin 25 rather than loosening `build.gradle.kts`.
 
@@ -77,6 +80,6 @@ and github-actions bumps are not). Anything merged straight to `main` is unverif
 - Micrometer + Prometheus registry — metrics on the management port
 - Jackson 3.x (`tools.jackson`) only — app code and Redisson's `JsonJackson3Codec`; classic Jackson 2.x
   `jackson-databind` is not on the classpath
-- Kotest 6.2.0 + MockK 1.14.11 — test stack
+- Kotest 6.2.7 + MockK 1.14.12 — test stack
 
 <!-- MANUAL: Any manually added notes below this line are preserved on regeneration -->

@@ -68,8 +68,8 @@ Test JVM args come from `build.gradle.kts`: `-Xmx4g` plus `--add-opens java.base
 ## Dependencies
 
 ### External
-- `io.kotest:kotest-runner-junit5`, `kotest-assertions-core`, `kotest-extensions-spring` (BOM 6.2.0)
-- `io.mockk:mockk` 1.14.11
+- `io.kotest:kotest-runner-junit5`, `kotest-assertions-core`, `kotest-extensions-spring` (BOM 6.2.7)
+- `io.mockk:mockk` 1.14.12
 - `io.projectreactor:reactor-test`, `kotlinx-coroutines-test`
 - `spring-boot-starter-test` with `junit-vintage-engine` excluded
 
