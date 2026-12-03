@@ -115,6 +115,20 @@ tasks.withType<Test> {
     )
 }
 
+// ktlint has to run on the Kotlin compiler its own release was built against. The Boot BOM's
+// kotlin.version follows the Kotlin plugin, and io.spring.dependency-management applies it to
+// every configuration — including the ones the ktlint plugin resolves its engine from. From Kotlin
+// 2.4.20 on that breaks every ktlint task ("KtLint failed to parse file", caused by "Extensions
+// storage is not registered"; JLLeitschuh/ktlint-gradle#1116). Hand those configurations back the
+// Kotlin versions ktlint's own POMs ask for.
+configurations.matching { it.name.startsWith("ktlint") }.configureEach {
+    resolutionStrategy.eachDependency {
+        if (requested.group == "org.jetbrains.kotlin") {
+            requested.version?.let { useVersion(it) }
+        }
+    }
+}
+
 tasks.withType<GenerateReportsTask> {
     reportsOutputDirectory.set(
         rootProject.layout.buildDirectory.dir(
