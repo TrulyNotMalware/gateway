@@ -21,7 +21,7 @@ version = "alpha"
 extra["springCloudVersion"] = "2026.0.0"
 extra["kotestVersion"] = "6.2.7"
 extra["mockkVersion"] = "1.14.12"
-extra["redissonVersion"] = "4.6.0"
+extra["redissonVersion"] = "4.8.0"
 extra["reactorKotlinExtensionVersion"] = "1.3.3"
 extra["kotlinLoggingVersion"] = "8.0.7"
 
