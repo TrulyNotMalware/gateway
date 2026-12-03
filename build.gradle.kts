@@ -19,11 +19,11 @@ version = "alpha"
 // kotlinx-coroutines follows the Boot BOM: io.spring.dependency-management overrode the separate
 // coroutines BOM anyway (on Boot 4.1: 1.11.0 -> 1.10.2; Boot 4.2 manages 1.11.0 itself).
 extra["springCloudVersion"] = "2026.0.0"
-extra["kotestVersion"] = "6.2.0"
-extra["mockkVersion"] = "1.14.11"
+extra["kotestVersion"] = "6.2.7"
+extra["mockkVersion"] = "1.14.12"
 extra["redissonVersion"] = "4.6.0"
 extra["reactorKotlinExtensionVersion"] = "1.3.3"
-extra["kotlinLoggingVersion"] = "8.0.4"
+extra["kotlinLoggingVersion"] = "8.0.7"
 
 val springCloudVersion = extra["springCloudVersion"] as String
 val kotestVersion = extra["kotestVersion"] as String
