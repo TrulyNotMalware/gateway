@@ -14,7 +14,6 @@ import tools.jackson.databind.cfg.DateTimeFeature
 import tools.jackson.databind.json.JsonMapper
 import tools.jackson.module.kotlin.KotlinFeature
 import tools.jackson.module.kotlin.KotlinModule
-import com.fasterxml.jackson.databind.ObjectMapper as ClassicObjectMapper
 
 const val APP_CONFIG_PROPERTIES_PREFIX = "app.config"
 
@@ -213,14 +212,4 @@ class JacksonConfiguration {
             ).enable(tools.jackson.databind.SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS)
             .disable(DateTimeFeature.WRITE_DATES_AS_TIMESTAMPS)
             .build()
-
-    /**
-     * Classic Jackson 2.x ObjectMapper.
-     *
-     * Redisson's `JsonJacksonCodec` requires `com.fasterxml.jackson.databind.ObjectMapper` directly.
-     * Register it explicitly in case Spring Boot 4 no longer auto-configures the classic Jackson stack.
-     * (When Redis is disabled this bean is never injected, so the cost is effectively zero.)
-     */
-    @Bean
-    fun classicObjectMapper(): ClassicObjectMapper = ClassicObjectMapper()
 }

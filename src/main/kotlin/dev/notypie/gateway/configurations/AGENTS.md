@@ -78,10 +78,13 @@ values belong in the Secret, not the ConfigMap.
 | `FAIL_CLOSED` | returns `Long.MAX_VALUE` → deny all | deny |
 | `HYBRID_IN_MEMORY` *(default)* | per-pod `ConcurrentHashMap` counter | allow (no per-pod blacklist exists — the state is only meaningful cluster-wide) |
 
-### Two Jackson mappers coexist on purpose
+### Jackson 3 only — no classic 2.x mapper
 `JacksonConfiguration` registers a `@Primary` `tools.jackson` (Jackson 3.x) `JsonMapper` for
-application code, plus a plain `com.fasterxml.jackson.databind.ObjectMapper` because Redisson's
-`JsonJacksonCodec` requires the classic 2.x type directly. Do not collapse them.
+application code. Redisson gets its own `JsonJackson3Codec()` in `RedisConfiguration.kt` (not the
+app mapper, so app JSON settings never change what is stored in Redis). Classic
+`com.fasterxml.jackson.databind` is not on the classpath: it used to arrive only transitively via
+`spring-cloud-circuitbreaker-resilience4j` 5.0.x, and Spring Cloud 2026.0 dropped it. Do not
+reintroduce `JsonJacksonCodec` (the 2.x one) — it would need that dependency back.
 
 ### Testing Requirements
 `AppConfigValidatorSpec` (251 lines) and `SecurityValidatorsSpec` (217 lines) cover this package.

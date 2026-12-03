@@ -16,3 +16,7 @@ updates:
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 5
+    # 런타임 JRE 는 25 LTS 라인에 고정 — 메이저(27 등) 제안은 받지 않는다 (PR #24 가 27_35 를 제안했다).
+    ignore:
+      - dependency-name: "eclipse-temurin"
+        update-types: ["version-update:semver-major"]

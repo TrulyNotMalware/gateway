@@ -113,7 +113,7 @@ The stack this repository currently builds against — see `build.gradle.kts` an
 - **Gradle:** 9.7.0
 - **Java:** 25 (Eclipse Temurin, pinned by the toolchain)
 - **Kotlin:** 2.4.10
-- **Spring Boot:** 4.1.0
+- **Spring Boot:** 4.2.0
 
 ### OS Support Matrix
 | OS                        | File | Status | Notes |
