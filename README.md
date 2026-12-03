@@ -12,7 +12,7 @@
 
 - JDK 25 (Eclipse Temurin — the Gradle toolchain pins both version and vendor)
 - Kotlin 2.4.10
-- Spring Boot 4.1.0 / Spring Cloud 2025.1.2
+- Spring Boot 4.2.0 / Spring Cloud 2026.0.0
 - Gradle 9.7.0 (use the bundled wrapper)
 - Redis (optional, can run in-memory mode)
 

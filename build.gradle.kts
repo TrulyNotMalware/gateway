@@ -5,7 +5,7 @@ import org.springframework.boot.gradle.plugin.SpringBootPlugin
 plugins {
     kotlin("jvm") version "2.4.10"
     kotlin("plugin.spring") version "2.4.10"
-    id("org.springframework.boot") version "4.1.0"
+    id("org.springframework.boot") version "4.2.0"
     id("io.spring.dependency-management") version "1.1.7"
     id("org.jlleitschuh.gradle.ktlint") version "14.2.0"
 }
@@ -17,8 +17,8 @@ version = "alpha"
 // Gradle parser reads) and read back below; `val x by extra("…")` is deprecated since Gradle 9.6.
 // Spring Boot itself follows the plugin version (SpringBootPlugin.BOM_COORDINATES), and
 // kotlinx-coroutines follows the Boot BOM: io.spring.dependency-management overrode the separate
-// coroutines BOM anyway (1.11.0 -> 1.10.2).
-extra["springCloudVersion"] = "2025.1.2"
+// coroutines BOM anyway (on Boot 4.1: 1.11.0 -> 1.10.2; Boot 4.2 manages 1.11.0 itself).
+extra["springCloudVersion"] = "2026.0.0"
 extra["kotestVersion"] = "6.2.0"
 extra["mockkVersion"] = "1.14.11"
 extra["redissonVersion"] = "4.6.0"
