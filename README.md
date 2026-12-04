@@ -2,8 +2,9 @@
 
 ## Features
 
-- **Blacklist Filtering**: Block requests from specific IPs or user IDs
-  (`BlacklistType.API_KEY` exists but is not wired into the request path yet)
+- **Blacklist Filtering**: Block requests by IP, user ID or API key (an API key
+  is checked only when it is listed in `allowedApiKeys`), managed through an
+  opt-in admin endpoint on the management port
 - **Redis Integration**: Support for both Redis cluster and standalone configurations
 - **Reactive Programming**: Built with Spring WebFlux and Kotlin Coroutines
 - **Kubernetes Ready**: Includes deployment configurations for Kubernetes
@@ -141,13 +142,47 @@ removing protection entirely.
 
 > ⚠️ **Blacklist is NOT independent of Redis.** Blacklist entries live in Redis
 > too, and the in-memory fallback covers **only** the rate-limit counters — it
-> does **not** back the blacklist. So on a Redis outage the blacklist check is
-> effectively bypassed regardless of mode (it returns "not blacklisted"). This
-> is another reason to avoid `FAIL_OPEN`: with it, *both* rate-limiting and
-> blacklisting are off during an outage.
+> does **not** back the blacklist. On a Redis outage the blacklist lookup fails
+> and the security check follows the failure stance: `FAIL_CLOSED` refuses the
+> request (429 `RATE_LIMITED`), while `FAIL_OPEN` and `HYBRID_IN_MEMORY` let it
+> through without a blacklist check. This is another reason to avoid
+> `FAIL_OPEN`: with it, *both* rate-limiting and blacklisting are off during an
+> outage.
 
 Switch stance with `APP_CONFIG_SECURITY_REDIS_FAILURE_MODE: "FAIL_CLOSED"` (or
 `HYBRID_IN_MEMORY`) in the ConfigMap — no code change.
+
+### Blacklist admin endpoint
+
+Entries are managed through an actuator endpoint on the management port
+(8081), never the public one:
+
+```
+GET    /actuator/blacklist                 # counts + entries for every type
+GET    /actuator/blacklist/{type}          # entries of one type (IP | USER | API_KEY)
+GET    /actuator/blacklist/{type}/{value}  # is this value blacklisted?
+POST   /actuator/blacklist                 # {"type","value","reason","ttlSeconds"}
+DELETE /actuator/blacklist/{type}/{value}
+```
+
+The management port has **no authentication**; only
+`src/main/resources/k8s/networkpolicy.yaml` restricts it. The endpoint is
+therefore off by default and registers only when
+`APP_CONFIG_BLACKLIST_ADMIN_ENABLED: "true"` is set (and `blacklist` is in the
+actuator exposure list, which prod already has). Turn it on only where the CNI
+enforces NetworkPolicy. Every change is written to the `AUDIT` logger as
+`decision=BLACKLIST_ADD` / `BLACKLIST_REMOVE`; listings use SCAN, never `KEYS`.
+
+### Security metrics
+
+Scraped from `:8081/actuator/prometheus`:
+
+| Meter | Tags | Meaning |
+|---|---|---|
+| `gateway.security.blocks` | `reason` | Requests refused (`BLACKLISTED`, `RATE_LIMITED`, `ACCESS_DENIED`) |
+| `gateway.security.check.failures` | `kind`, `failureMode`, `outcome` | The check timed out or threw and the failure stance decided |
+| `gateway.security.check.duration` | `outcome` | Time spent in the blacklist + rate-limit check alone |
+| `gateway.redis.operation.failures` | `operation`, `failureMode` | Redis calls that fell back — the only signal that `HYBRID_IN_MEMORY` is absorbing an outage |
 
 **Slow Redis (timeout) edge case**: when Redis stalls past
 `security.timeoutMs`, the parallel security check is cancelled *before* the
