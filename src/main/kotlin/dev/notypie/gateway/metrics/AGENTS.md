@@ -41,7 +41,9 @@ injection.
   measures the check alone. Do not move the `stopCheckTimer` call past `chain.filter`.
 - Every recording method catches its own failure and logs it. The calls sit inside the security
   decision, so a throwing registry or `MeterFilter` must neither fail the request nor turn a block
-  into an allow under `FAIL_OPEN`. `SecurityFilterSpec` pins this with a registry that throws.
+  into an allow under `FAIL_OPEN`. `SecurityFilterSpec` pins this with a registry that throws. The
+  first failure per meter is logged at WARN and later ones at DEBUG, so a broken registry does not
+  log on every request.
 
 ### Testing Requirements
 Assert against a `SimpleMeterRegistry` — see the metrics cases at the end of

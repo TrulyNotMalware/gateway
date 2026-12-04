@@ -127,8 +127,8 @@ class BlacklistEndpoint(
                 return@mono mapOf(
                     "error" to
                         "value must not contain an empty, '.' or '..' path segment (including a leading or " +
-                        "trailing '/'), a control character, or any of ; % ? # \\ — it could be stored but " +
-                        "never checked or deleted over HTTP",
+                        "trailing '/'), a control character, a line or paragraph separator, or any of " +
+                        "; % ? # \\ — it could be stored but never checked or deleted over HTTP",
                 )
             }
             val target = normalize(parsed, value) ?: return@mono notAnIp(value)
@@ -154,15 +154,26 @@ class BlacklistEndpoint(
         mono {
             val (rawType, raw) = splitTarget(path) ?: return@mono missingValue()
             val parsed = parseType(rawType) ?: return@mono errorFor(rawType)
-            // Before this endpoint, IP entries could only be written into Redis by hand, so one may
-            // be in a form SecurityFilter never matched (`2001:db8::1`, `10.0.0.0/8`, `unknown`). It
-            // must still be removable, so the raw form is deleted as well as the hostAddress form.
-            val target = normalize(parsed, raw) ?: raw
-            val removed = listOf(target, raw).distinct().map { blacklistService.remove(parsed, it) }.any { it }
+            // The value exactly as given is deleted first: before this endpoint, IP entries could only
+            // be written into Redis by hand, so one may be in a form SecurityFilter never matched
+            // (`2001:db8::1`, `10.0.0.0/8`, `unknown`) and must still be removable. Only when that key
+            // is absent is the hostAddress form tried (`2001:db8::1` added through this endpoint).
+            // Deleting both would let a junk key like `010.000.000.001` take the live `10.0.0.1`
+            // entry with it.
+            val normalized = normalize(parsed, raw)
+            val removedKey =
+                when {
+                    blacklistService.remove(parsed, raw) -> raw
+                    normalized != null && normalized != raw && blacklistService.remove(parsed, normalized) ->
+                        normalized
+                    else -> null
+                }
+            val shown = removedKey ?: normalized ?: raw
             auditLogger.warn {
-                "decision=BLACKLIST_REMOVE type=${parsed.name} value=${forLog(target)} removed=$removed"
+                "decision=BLACKLIST_REMOVE type=${parsed.name} value=${forLog(shown)} " +
+                    "requested=${forLog(raw)} removed=${removedKey != null}"
             }
-            mapOf("type" to parsed.name, "value" to target, "removed" to removed)
+            mapOf("type" to parsed.name, "value" to shown, "removed" to (removedKey != null))
         }
 
     /**
@@ -206,8 +217,9 @@ class BlacklistEndpoint(
      * - Boot 4.2 builds the `ALL_REMAINING` selector from the decoded, non-empty path segments, so
      *   an empty segment is lost.
      * - Spring Security's `StrictServerWebExchangeFirewall` refuses a path with `;`, an encoded `%`,
-     *   a backslash, a control character or a `.`/`..` segment (and clients collapse dot segments
-     *   before sending).
+     *   a backslash, NUL/CR/LF, U+2028/U+2029 or a `.`/`..` segment (and clients collapse dot
+     *   segments before sending).
+     * - Other control characters pass the firewall; they are refused as a precaution.
      * - `?` and `#` round-trip only when the caller encodes them; they are refused so that an
      *   unencoded `curl` cannot silently address a different value.
      */
@@ -252,42 +264,60 @@ class BlacklistEndpoint(
 
     private fun errorFor(raw: String): Map<String, Any> =
         mapOf(
-            "error" to "unknown blacklist type '$raw'",
+            "error" to "unknown blacklist type '${forResponse(raw)}'",
             "supported" to BlacklistType.entries.map { it.name },
         )
 
     companion object {
         const val MAX_VALUE_LENGTH = 256
         const val MAX_REASON_LENGTH = 512
-        const val MAX_LOGGED_LENGTH = 256
+
+        /** Input characters kept when echoing or logging; an encoded log value can be up to 9× longer. */
+        const val MAX_ECHOED_CHARS = 256
         const val MAX_TTL_SECONDS = 365L * 24 * 60 * 60
-        private const val UNADDRESSABLE_CHARS = ";%?#\\"
+        private const val UNADDRESSABLE_CHARS = ";%?#\\\u2028\u2029"
         private const val TRUNCATED = "…(truncated)"
 
         /**
          * Caller-supplied text reaches the AUDIT log, which is line-oriented and parsed downstream.
          * Control characters could forge whole records, and whitespace or `=` could forge fields
-         * (`1.2.3.4 ok=true` placed before the real `ok=`). Those and `%` itself are percent-encoded
-         * (UTF-8), so the logged value cannot forge anything and still decodes back to exactly what
-         * was stored: `abc==` logs as `abc%3D%3D`. The management port has no caller authentication —
-         * "the caller is trusted" is not an argument here.
+         * (`1.2.3.4 ok=true` placed before the real `ok=`), and a quote or backslash could swallow the
+         * fields after it in a logfmt parser. Those and `%` itself are percent-encoded as UTF-8, so the
+         * logged value cannot forge or hide anything and RFC 3986 percent-decoding (not form decoding:
+         * `+` stays `+`) gives back exactly what was stored: `abc==` logs as `abc%3D%3D`. A lone
+         * surrogate (malformed UTF-16) is logged as U+FFFD. The management port has no caller
+         * authentication — "the caller is trusted" is not an argument here.
          */
         internal fun forLog(raw: String): String {
             val encoded =
                 buildString {
-                    raw.take(MAX_LOGGED_LENGTH).forEach { c ->
-                        if (c == '%' || c == '=' || c.isISOControl() || c.isWhitespace() || Character.isSpaceChar(c)) {
-                            c.toString().toByteArray(Charsets.UTF_8).forEach { append("%%%02X".format(it)) }
+                    bounded(raw).codePoints().forEach { cp ->
+                        val needsEncoding =
+                            cp == '%'.code || cp == '='.code || cp == '"'.code || cp == '\\'.code ||
+                                Character.isISOControl(cp) || Character.isWhitespace(cp) ||
+                                Character.isSpaceChar(cp) || cp in Char.MIN_SURROGATE.code..Char.MAX_SURROGATE.code
+                        if (needsEncoding) {
+                            val utf8Source = if (cp in Char.MIN_SURROGATE.code..Char.MAX_SURROGATE.code) 0xFFFD else cp
+                            String(Character.toChars(utf8Source))
+                                .toByteArray(Charsets.UTF_8)
+                                .forEach { append("%%%02X".format(it)) }
                         } else {
-                            append(c)
+                            appendCodePoint(cp)
                         }
                     }
                 }
-            return if (raw.length > MAX_LOGGED_LENGTH) encoded + TRUNCATED else encoded
+            return if (raw.length > MAX_ECHOED_CHARS) encoded + TRUNCATED else encoded
         }
 
         /** Caller-supplied text echoed in a JSON response: only bounded, since JSON escapes the rest. */
         internal fun forResponse(raw: String): String =
-            if (raw.length > MAX_LOGGED_LENGTH) raw.take(MAX_LOGGED_LENGTH) + TRUNCATED else raw
+            if (raw.length > MAX_ECHOED_CHARS) bounded(raw) + TRUNCATED else raw
+
+        /** The first [MAX_ECHOED_CHARS] characters, without splitting a surrogate pair. */
+        private fun bounded(raw: String): String {
+            if (raw.length <= MAX_ECHOED_CHARS) return raw
+            val end = if (raw[MAX_ECHOED_CHARS - 1].isHighSurrogate()) MAX_ECHOED_CHARS - 1 else MAX_ECHOED_CHARS
+            return raw.substring(0, end)
+        }
     }
 }

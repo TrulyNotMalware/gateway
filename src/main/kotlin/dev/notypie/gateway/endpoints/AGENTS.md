@@ -61,14 +61,20 @@ Keep the default off. The management port has no authentication.
   `null | 1..MAX_TTL_SECONDS` (Redis rejects ≤0 while the in-memory store made it permanent), an
   IP-typed value that is not a dotted-quad or IPv6 literal (`InetAddress.ofLiteral`, no DNS; short
   forms such as `127.1` are refused), and a value `GET`/`DELETE` could never address: an empty, `.`
-  or `..` segment, a control character, or `; % ? # \` (Boot drops empty segments; Spring Security's
-  `StrictServerWebExchangeFirewall` rejects the rest). A standard-base64 API key that starts with
+  or `..` segment, a control character, U+2028/U+2029, or `; % ? # \`. Boot drops empty segments;
+  Spring Security's `StrictServerWebExchangeFirewall` rejects `;`, encoded `%`, `\`, NUL/CR/LF,
+  U+2028/U+2029 and dot segments; other control characters are refused as a precaution, and `? #`
+  because an unencoded one ends the path. A standard-base64 API key that starts with
   `/` or contains `//` therefore cannot be blacklisted through this endpoint, and neither can an
   IPv6 peer with a zone id (`fe80::1%1`). IPs are stored and looked up in `InetAddress.hostAddress`
   form (IPv6 uncompressed: `2001:db8:0:0:0:0:0:1`), the form `SecurityFilter` compares against.
 - `check` answers whether `SecurityFilter` would block the value, so it looks only at the
-  `hostAddress` form. `remove` also deletes the value exactly as given, so an entry written into
-  Redis by hand in another form (`2001:db8::1`, `10.0.0.0/8`, `unknown`) can still be removed.
+  `hostAddress` form. `remove` deletes the value exactly as given first, so an entry written into
+  Redis by hand in another form (`2001:db8::1`, `10.0.0.0/8`, `unknown`) can still be removed; only
+  when that key is absent does it try the `hostAddress` form. It never deletes both: a junk key like
+  `010.000.000.001` would otherwise take the live `10.0.0.1` entry with it. The response `value` and
+  the audit line's `value=` name the key actually removed (`requested=` is what the caller sent). A
+  short form such as `127.1` is not normalised, so `DELETE /IP/127.1` targets only that literal key.
 - A failed scan surfaces as an `error` field, never as `count: 0` — see `listingFor`.
 - Every mutation writes a `decision=BLACKLIST_ADD` / `BLACKLIST_REMOVE` line to the `AUDIT`
   logger. Preserve that: it is the only record of what changed. It cannot say *who* — the port

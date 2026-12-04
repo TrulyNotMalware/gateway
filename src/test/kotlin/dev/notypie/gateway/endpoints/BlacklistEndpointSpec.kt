@@ -155,6 +155,12 @@ class BlacklistEndpointSpec :
                     BlacklistEndpoint.forLog("50%") shouldBe "50%25"
                     BlacklistEndpoint.forLog("ab_=") shouldBe "ab_%3D"
                     BlacklistEndpoint.forLog("ab=_") shouldBe "ab%3D_"
+                    BlacklistEndpoint.forLog("say \"hi\" \\ ok") shouldBe "say%20%22hi%22%20%5C%20ok"
+                    BlacklistEndpoint.forLog("a\uD83D\uDE00") shouldBe "a\uD83D\uDE00"
+                }
+                then("truncation never splits a surrogate pair, and a lone surrogate logs as U+FFFD") {
+                    BlacklistEndpoint.forLog("x".repeat(255) + "\uD83D\uDE00") shouldBe "x".repeat(255) + "…(truncated)"
+                    BlacklistEndpoint.forLog("a\uD83Db") shouldBe "a%EF%BF%BDb"
                 }
             }
 
@@ -239,8 +245,35 @@ class BlacklistEndpointSpec :
                 val removed =
                     listOf(arrayOf("IP", "2001:db8::1"), arrayOf("IP", "unknown"), arrayOf("IP", "10.0.0.0", "8"))
                         .map { endpoint.remove(path = it).awaitSingle() }
-                then("DELETE with the value as listed still removes it") {
+                then("DELETE with the value as listed still removes it, and names the key it removed") {
                     removed.map { it["removed"] } shouldBe listOf(true, true, true)
+                    removed.map { it["value"] } shouldBe listOf("2001:db8::1", "unknown", "10.0.0.0/8")
+                    svc.list(BlacklistType.IP, 10) shouldBe emptyList()
+                }
+            }
+
+            `when`("a junk hand-written key normalises onto a live entry") {
+                val svc = BlacklistService(InMemoryModule())
+                val endpoint = endpointWith(svc)
+                svc.addIpToBlacklist("010.000.000.001")
+                svc.addIpToBlacklist("10.0.0.1")
+                val removed = endpoint.remove(path = arrayOf("IP", "010.000.000.001")).awaitSingle()
+                then("only the key named is removed; the live entry stays") {
+                    removed["removed"] shouldBe true
+                    removed["value"] shouldBe "010.000.000.001"
+                    svc.isBlacklisted(BlacklistType.IP, "10.0.0.1") shouldBe true
+                    svc.isBlacklisted(BlacklistType.IP, "010.000.000.001") shouldBe false
+                }
+            }
+
+            `when`("an entry added through the endpoint is deleted by its compressed IPv6 form") {
+                val svc = BlacklistService(InMemoryModule())
+                val endpoint = endpointWith(svc)
+                endpoint.add(type = "IP", value = "2001:db8::1", reason = null, ttlSeconds = null).awaitSingle()
+                val removed = endpoint.remove(path = arrayOf("IP", "2001:db8::1")).awaitSingle()
+                then("the hostAddress form is removed as the fallback, and the response names it") {
+                    removed["removed"] shouldBe true
+                    removed["value"] shouldBe "2001:db8:0:0:0:0:0:1"
                     svc.list(BlacklistType.IP, 10) shouldBe emptyList()
                 }
             }
@@ -262,6 +295,8 @@ class BlacklistEndpointSpec :
                         "a/../b",
                         "./a",
                         "a/.",
+                        "a\u2028b",
+                        "a\u2029b",
                     ).map {
                         endpoint.add(type = "API_KEY", value = it, reason = null, ttlSeconds = null).awaitSingle()
                     }

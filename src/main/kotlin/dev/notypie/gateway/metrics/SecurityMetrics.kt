@@ -2,9 +2,11 @@ package dev.notypie.gateway.metrics
 
 import dev.notypie.gateway.configurations.RedisFailureMode
 import io.github.oshai.kotlinlogging.KotlinLogging
+import io.micrometer.core.instrument.Clock
 import io.micrometer.core.instrument.MeterRegistry
 import io.micrometer.core.instrument.Timer
 import org.springframework.stereotype.Component
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Micrometer instrumentation for the security path, scraped at `:8081/actuator/prometheus`.
@@ -25,8 +27,11 @@ class SecurityMetrics(
 ) {
     private val logger = KotlinLogging.logger {}
 
+    /** Meters whose failure has been logged at WARN; later failures go to DEBUG, so a broken registry does not log on every request. */
+    private val warned = ConcurrentHashMap.newKeySet<String>()
+
     /** A request was refused. `reason` matches the audit log's `reason=` field. */
-    fun recordBlock(reason: String) =
+    fun recordBlock(reason: String): Unit =
         guarded(BLOCKS) {
             registry.counter(BLOCKS, "reason", reason).increment()
         }
@@ -35,7 +40,7 @@ class SecurityMetrics(
      * The parallel security check itself timed out or threw, and the configured stance decided
      * the outcome. `kind` is `timeout` or `exception`; `outcome` is `allowed` or `denied`.
      */
-    fun recordCheckFailure(kind: String, mode: RedisFailureMode, allowed: Boolean) =
+    fun recordCheckFailure(kind: String, mode: RedisFailureMode, allowed: Boolean): Unit =
         guarded(CHECK_FAILURES) {
             registry
                 .counter(
@@ -53,9 +58,15 @@ class SecurityMetrics(
      * Wall time of the blacklist + rate-limit check. Feeds the judgement on whether
      * `security.timeout-ms` is set anywhere near the real latency distribution.
      */
-    fun startCheckTimer(): Timer.Sample = Timer.start(registry)
+    fun startCheckTimer(): Timer.Sample =
+        try {
+            Timer.start(registry)
+        } catch (e: Exception) {
+            reportFailure(CHECK_DURATION, e)
+            Timer.start(Clock.SYSTEM)
+        }
 
-    fun stopCheckTimer(sample: Timer.Sample, outcome: String) =
+    fun stopCheckTimer(sample: Timer.Sample, outcome: String): Unit =
         guarded(CHECK_DURATION) {
             sample.stop(
                 Timer
@@ -70,7 +81,17 @@ class SecurityMetrics(
         try {
             record()
         } catch (e: Exception) {
-            logger.warn { "metric $meter not recorded: ${e::class.java.simpleName}: ${e.message}" }
+            reportFailure(meter, e)
+        }
+    }
+
+    private fun reportFailure(meter: String, e: Exception) {
+        if (warned.add(meter)) {
+            logger.warn {
+                "metric $meter not recorded (further failures are logged at DEBUG): ${e::class.java.simpleName}: ${e.message}"
+            }
+        } else {
+            logger.debug { "metric $meter not recorded: ${e::class.java.simpleName}: ${e.message}" }
         }
     }
 
