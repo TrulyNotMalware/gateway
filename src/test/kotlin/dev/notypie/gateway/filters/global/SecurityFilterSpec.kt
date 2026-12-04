@@ -13,6 +13,8 @@ import io.kotest.core.spec.style.BehaviorSpec
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.shouldNotBe
 import io.kotest.matchers.string.shouldContain
+import io.micrometer.core.instrument.Meter
+import io.micrometer.core.instrument.config.MeterFilter
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
@@ -1076,6 +1078,89 @@ class SecurityFilterSpec :
                 }
             }
         }
+
+        given("SecurityFilter whose metrics registry throws") {
+            // A metrics fault must neither fail the request nor change the decision.
+            val throwingRegistry =
+                SimpleMeterRegistry().apply {
+                    config().meterFilter(
+                        object : MeterFilter {
+                            override fun map(id: Meter.Id): Meter.Id =
+                                if (id.name.startsWith("gateway.security")) error("metrics backend down") else id
+                        },
+                    )
+                }
+            val cfg =
+                AppConfig(
+                    security =
+                        AppConfig.Security(
+                            timeoutMs = 2000,
+                            enableBlacklist = true,
+                            enableRateLimit = false,
+                            redisFailureMode = RedisFailureMode.FAIL_OPEN,
+                        ),
+                )
+
+            fun exchangeFrom(ip: String) =
+                MockServerWebExchange.from(
+                    MockServerHttpRequest.get("/v1/posts").remoteAddress(InetSocketAddress(ip, 0)),
+                )
+
+            `when`("a blacklisted IP is checked under FAIL_OPEN") {
+                val blacklist = BlacklistService(InMemoryModule())
+                blacklist.addIpToBlacklist("12.12.12.12")
+                val forwarded = AtomicInteger()
+                val ex = exchangeFrom("12.12.12.12")
+                SecurityFilter(
+                    blacklist,
+                    RateLimitService(InMemoryModule()),
+                    cfg,
+                    jsonMapper,
+                    resolver,
+                    SecurityMetrics(throwingRegistry),
+                ).filter(
+                    ex,
+                    GatewayFilterChain {
+                        Mono.defer {
+                            forwarded.incrementAndGet()
+                            Mono.empty()
+                        }
+                    },
+                ).awaitSingleOrNull()
+                then("it is still refused and never forwarded") {
+                    ex.response.statusCode shouldBe HttpStatus.FORBIDDEN
+                    forwarded.get() shouldBe 0
+                }
+            }
+
+            `when`("the blacklist lookup fails under FAIL_OPEN") {
+                val failing =
+                    object : RedisModule by InMemoryModule() {
+                        override suspend fun exists(key: String): Boolean = error("redis down")
+                    }
+                val forwarded = AtomicInteger()
+                SecurityFilter(
+                    BlacklistService(failing),
+                    RateLimitService(InMemoryModule()),
+                    cfg,
+                    jsonMapper,
+                    resolver,
+                    SecurityMetrics(throwingRegistry),
+                ).filter(
+                    exchangeFrom("12.12.12.13"),
+                    GatewayFilterChain {
+                        Mono.defer {
+                            forwarded.incrementAndGet()
+                            Mono.empty()
+                        }
+                    },
+                ).awaitSingleOrNull()
+                then("it is forwarded once, as FAIL_OPEN decides, though no failure counter could be written") {
+                    forwarded.get() shouldBe 1
+                }
+            }
+        }
+
         given("a blacklisted API key") {
             // Regression: the admin endpoint can store API_KEY entries, but isAnyBlacklisted
             // only looked at IP and user, so such an entry was silently unenforced.

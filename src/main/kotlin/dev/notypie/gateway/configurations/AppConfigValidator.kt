@@ -40,8 +40,8 @@ class AppConfigValidator(
         val listLimit = appConfig.blacklist.adminListLimit
         check(listLimit in 1..BlacklistService.MAX_LIST_LIMIT) {
             "Invalid configuration: app.config.blacklist.admin-list-limit=$listLimit must be within " +
-                "1..${BlacklistService.MAX_LIST_LIMIT}; the listing clamps it, so any other value " +
-                "would make the response's `truncated` flag wrong."
+                "1..${BlacklistService.MAX_LIST_LIMIT}; any other value would be silently clamped, so the " +
+                "listing would not return the number of entries the setting asks for."
         }
 
         if (isProdProfile()) {

@@ -174,8 +174,12 @@ actuator exposure list, which prod already has). Turn it on only where the CNI
 enforces NetworkPolicy. Every change is written to the `AUDIT` logger as
 `decision=BLACKLIST_ADD` / `BLACKLIST_REMOVE` (without a caller identity — the
 port is unauthenticated); listings use SCAN, never `KEYS`, and return at most
-`admin-list-limit` entries per type. IPs are stored in canonical form, and
-`ttlSeconds` must be omitted (no expiry) or within one year. The local profile
+`admin-list-limit` entries per type. IPs are stored in `InetAddress.hostAddress`
+form (IPv6 uncompressed: `2001:db8:0:0:0:0:0:1`), the form the filter compares
+against; write hand-made `blacklist:ip:*` keys the same way. `ttlSeconds` must
+be omitted (no expiry) or within one year. Because the value travels in the
+URL path, values that could not be addressed again are refused (for example a
+base64 API key starting with `/` or containing `//`). The local profile
 serves this endpoint on 8080 with no management port.
 
 ### Security metrics

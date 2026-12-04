@@ -18,9 +18,10 @@ is operator-facing tooling, never part of the request path.
 ### Why an actuator endpoint and not a `@RestController`
 A controller is published on the public port (8080). Actuator endpoints bind to
 `management.server.port` when it is set — prod sets 8081, and `k8s/networkpolicy.yaml` only admits
-traffic to 8081 from the `monitoring` namespace. The local profile sets no management port and
-enables the endpoint, so locally it is served unauthenticated on 8080 (`/actuator/**` is permitted). That port separation is the entire access control story — put nothing
-here that would be unsafe for a `monitoring`-namespace workload to call.
+traffic to 8081 from the `monitoring` namespace. In prod that port separation is the entire access
+control story — put nothing here that would be unsafe for a `monitoring`-namespace workload to call.
+The local profile sets no management port and enables the endpoint, so locally it is served on 8080
+with no access control at all (`/actuator/**` is permitted).
 
 ### Three gates, all required
 1. `app.config.blacklist.admin-enabled=true` — `@ConditionalOnProperty`, default **false**, so the
@@ -47,8 +48,10 @@ Keep the default off. The management port has no authentication.
   (`PathPattern.extractPathWithinPattern`), so with `/{type}/{*value}` the value arrived as
   `IP/127.0.0.1` and every HTTP lookup and delete missed the stored key while the unit spec, which
   calls the methods directly, passed. `GatewayApplicationSpec` pins this through the real mapping.
-- **Everything caller-supplied is sanitised before it reaches the AUDIT log** (`forLog`: control
-  characters replaced, length bounded). The log is line-oriented and parsed downstream, so a
+- **Everything caller-supplied is encoded before it reaches the AUDIT log** (`forLog`: `%`, `=`,
+  whitespace and control characters percent-encoded as UTF-8, length bounded), so the logged value
+  can be decoded back to exactly what was stored. Text echoed in a JSON response goes through
+  `forResponse` instead (length bound only), so the operator sees what they sent. The log is line-oriented and parsed downstream, so a
   newline in a submitted value would otherwise forge whole audit records — and this port has no
   caller authentication, so "the caller is trusted" is not available as an argument.
 - `value` and `reason` are length-capped (`MAX_VALUE_LENGTH`, `MAX_REASON_LENGTH`) before any
@@ -56,9 +59,16 @@ Keep the default off. The management port has no authentication.
   distinct entries without a TTL.
 - `add` refuses what it could not undo or would store wrongly: `ttlSeconds` outside
   `null | 1..MAX_TTL_SECONDS` (Redis rejects ≤0 while the in-memory store made it permanent), an
-  IP-typed value that is not an IP literal (`InetAddress.ofLiteral`, no DNS), and a value with an
-  empty segment or `; % ? #`, which `GET`/`DELETE` could never address. IPs are stored and looked
-  up in `hostAddress` form, the form `SecurityFilter` compares against.
+  IP-typed value that is not a dotted-quad or IPv6 literal (`InetAddress.ofLiteral`, no DNS; short
+  forms such as `127.1` are refused), and a value `GET`/`DELETE` could never address: an empty, `.`
+  or `..` segment, a control character, or `; % ? # \` (Boot drops empty segments; Spring Security's
+  `StrictServerWebExchangeFirewall` rejects the rest). A standard-base64 API key that starts with
+  `/` or contains `//` therefore cannot be blacklisted through this endpoint, and neither can an
+  IPv6 peer with a zone id (`fe80::1%1`). IPs are stored and looked up in `InetAddress.hostAddress`
+  form (IPv6 uncompressed: `2001:db8:0:0:0:0:0:1`), the form `SecurityFilter` compares against.
+- `check` answers whether `SecurityFilter` would block the value, so it looks only at the
+  `hostAddress` form. `remove` also deletes the value exactly as given, so an entry written into
+  Redis by hand in another form (`2001:db8::1`, `10.0.0.0/8`, `unknown`) can still be removed.
 - A failed scan surfaces as an `error` field, never as `count: 0` — see `listingFor`.
 - Every mutation writes a `decision=BLACKLIST_ADD` / `BLACKLIST_REMOVE` line to the `AUDIT`
   logger. Preserve that: it is the only record of what changed. It cannot say *who* — the port

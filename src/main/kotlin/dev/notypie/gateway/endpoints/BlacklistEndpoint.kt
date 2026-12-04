@@ -53,6 +53,10 @@ import java.net.InetAddress
  * an `ALL_REMAINING` argument from the first variable segment of the pattern onwards
  * (`PathPattern.extractPathWithinPattern`) — with `/{type}/{*value}` the value arrived as
  * `IP/127.0.0.1`, so a lookup or delete never matched the stored key.
+ *
+ * Because the value travels in the path, a value Spring cannot route back is refused by [add]
+ * (see [isAddressable]). A standard-base64 API key that starts with `/` or contains `//` is
+ * therefore one that cannot be blacklisted here at all.
  */
 @Component
 @Endpoint(id = "blacklist")
@@ -85,6 +89,8 @@ class BlacklistEndpoint(
         mono {
             val (rawType, raw) = splitTarget(path) ?: return@mono missingValue()
             val parsed = parseType(rawType) ?: return@mono errorFor(rawType)
+            // Answers whether SecurityFilter would block this value, so an IP is looked up only
+            // in the hostAddress form SecurityFilter compares against.
             val target = normalize(parsed, raw) ?: return@mono notAnIp(raw)
             mapOf(
                 "type" to parsed.name,
@@ -120,8 +126,9 @@ class BlacklistEndpoint(
             if (!isAddressable(value)) {
                 return@mono mapOf(
                     "error" to
-                        "value must not contain an empty path segment ('//', or a leading or trailing '/') " +
-                        "or any of ; % ? # — it could be stored but never checked or deleted over HTTP",
+                        "value must not contain an empty, '.' or '..' path segment (including a leading or " +
+                        "trailing '/'), a control character, or any of ; % ? # \\ — it could be stored but " +
+                        "never checked or deleted over HTTP",
                 )
             }
             val target = normalize(parsed, value) ?: return@mono notAnIp(value)
@@ -147,8 +154,11 @@ class BlacklistEndpoint(
         mono {
             val (rawType, raw) = splitTarget(path) ?: return@mono missingValue()
             val parsed = parseType(rawType) ?: return@mono errorFor(rawType)
-            val target = normalize(parsed, raw) ?: return@mono notAnIp(raw)
-            val removed = blacklistService.remove(parsed, target)
+            // Before this endpoint, IP entries could only be written into Redis by hand, so one may
+            // be in a form SecurityFilter never matched (`2001:db8::1`, `10.0.0.0/8`, `unknown`). It
+            // must still be removable, so the raw form is deleted as well as the hostAddress form.
+            val target = normalize(parsed, raw) ?: raw
+            val removed = listOf(target, raw).distinct().map { blacklistService.remove(parsed, it) }.any { it }
             auditLogger.warn {
                 "decision=BLACKLIST_REMOVE type=${parsed.name} value=${forLog(target)} removed=$removed"
             }
@@ -182,36 +192,51 @@ class BlacklistEndpoint(
         }
 
     private fun listingFailure(type: BlacklistType, e: Exception): Map<String, Any> {
-        auditLogger.warn { "decision=BLACKLIST_LIST_FAILED type=${type.name} error=${forLog(e.message ?: "unknown")}" }
+        val detail = e.message ?: e::class.java.simpleName
+        auditLogger.warn { "decision=BLACKLIST_LIST_FAILED type=${type.name} error=${forLog(detail)}" }
         return mapOf(
             "error" to "listing unavailable — the blacklist store could not be scanned",
-            "detail" to forLog(e.message ?: e::class.java.simpleName),
+            "detail" to forResponse(detail),
         )
     }
 
     /**
-     * Whether `GET`/`DELETE /{type}/{value}` can address [value] again. Boot drops empty path
-     * segments, strips `;` parameters and percent-decodes each segment, and `?`/`#` end the path, so
-     * such a value could be POSTed but never read back or deleted.
+     * Whether `GET`/`DELETE /{type}/{value}` can address [value] again; otherwise it could be POSTed
+     * but never read back or deleted.
+     * - Boot 4.2 builds the `ALL_REMAINING` selector from the decoded, non-empty path segments, so
+     *   an empty segment is lost.
+     * - Spring Security's `StrictServerWebExchangeFirewall` refuses a path with `;`, an encoded `%`,
+     *   a backslash, a control character or a `.`/`..` segment (and clients collapse dot segments
+     *   before sending).
+     * - `?` and `#` round-trip only when the caller encodes them; they are refused so that an
+     *   unencoded `curl` cannot silently address a different value.
      */
     private fun isAddressable(value: String): Boolean =
-        value.split('/').none { it.isEmpty() } && value.none { it in UNADDRESSABLE_CHARS }
+        value.split('/').none { it.isEmpty() || it == "." || it == ".." } &&
+            value.none { it in UNADDRESSABLE_CHARS || it.isISOControl() }
 
-    /** IP entries in `hostAddress` form; null when an IP-typed value is not an IP literal (no DNS lookup). */
+    /**
+     * IP entries in `hostAddress` form (IPv6 uncompressed); null when an IP-typed value is not a
+     * dotted-quad IPv4 or an IPv6 literal. `ofLiteral` does no DNS lookup, but it also accepts short
+     * IPv4 forms (`127.1`, `12345` → `0.0.48.57`), so a user id posted as an IP by mistake would be
+     * stored as a nonsense address; those are refused. An IPv6 zone id (`fe80::1%1`) cannot get here,
+     * because `%` is not addressable.
+     */
     private fun normalize(type: BlacklistType, value: String): String? =
-        if (type != BlacklistType.IP) {
-            value
-        } else {
-            try {
-                InetAddress.ofLiteral(value).hostAddress
-            } catch (e: IllegalArgumentException) {
-                null
-            }
+        when {
+            type != BlacklistType.IP -> value
+            ':' !in value && value.count { it == '.' } != 3 -> null
+            else ->
+                try {
+                    InetAddress.ofLiteral(value).hostAddress
+                } catch (e: IllegalArgumentException) {
+                    null
+                }
         }
 
     private fun notAnIp(raw: String): Map<String, Any> =
         mapOf(
-            "error" to "'${forLog(raw)}' is not an IP address literal",
+            "error" to "'${forResponse(raw)}' is not an IP address literal",
         )
 
     /** `[type, v1, v2, ...]` → `type` and the value rejoined with `/`; null when no value is given. */
@@ -236,33 +261,33 @@ class BlacklistEndpoint(
         const val MAX_REASON_LENGTH = 512
         const val MAX_LOGGED_LENGTH = 256
         const val MAX_TTL_SECONDS = 365L * 24 * 60 * 60
-        private const val UNADDRESSABLE_CHARS = ";%?#"
+        private const val UNADDRESSABLE_CHARS = ";%?#\\"
+        private const val TRUNCATED = "…(truncated)"
 
         /**
          * Caller-supplied text reaches the AUDIT log, which is line-oriented and parsed downstream.
          * Control characters could forge whole records, and whitespace or `=` could forge fields
-         * (`1.2.3.4 ok=true` placed before the real `ok=`), so all three become `_`. The management
-         * port has no caller authentication — "the caller is trusted" is not an argument here.
+         * (`1.2.3.4 ok=true` placed before the real `ok=`). Those and `%` itself are percent-encoded
+         * (UTF-8), so the logged value cannot forge anything and still decodes back to exactly what
+         * was stored: `abc==` logs as `abc%3D%3D`. The management port has no caller authentication —
+         * "the caller is trusted" is not an argument here.
          */
         internal fun forLog(raw: String): String {
-            val cleaned =
-                raw
-                    .map {
-                        if (it.isISOControl() || it.isWhitespace() || Character.isSpaceChar(it) ||
-                            it == '='
-                        ) {
-                            '_'
+            val encoded =
+                buildString {
+                    raw.take(MAX_LOGGED_LENGTH).forEach { c ->
+                        if (c == '%' || c == '=' || c.isISOControl() || c.isWhitespace() || Character.isSpaceChar(c)) {
+                            c.toString().toByteArray(Charsets.UTF_8).forEach { append("%%%02X".format(it)) }
                         } else {
-                            it
+                            append(c)
                         }
-                    }.joinToString("")
-            return if (cleaned.length <=
-                MAX_LOGGED_LENGTH
-            ) {
-                cleaned
-            } else {
-                cleaned.take(MAX_LOGGED_LENGTH) + "…(truncated)"
-            }
+                    }
+                }
+            return if (raw.length > MAX_LOGGED_LENGTH) encoded + TRUNCATED else encoded
         }
+
+        /** Caller-supplied text echoed in a JSON response: only bounded, since JSON escapes the rest. */
+        internal fun forResponse(raw: String): String =
+            if (raw.length > MAX_LOGGED_LENGTH) raw.take(MAX_LOGGED_LENGTH) + TRUNCATED else raw
     }
 }

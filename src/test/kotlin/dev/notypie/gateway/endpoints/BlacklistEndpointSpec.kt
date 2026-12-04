@@ -8,6 +8,7 @@ import dev.notypie.gateway.service.BlacklistType
 import io.kotest.core.spec.style.BehaviorSpec
 import io.kotest.matchers.shouldBe
 import kotlinx.coroutines.reactor.awaitSingle
+import kotlin.coroutines.cancellation.CancellationException
 
 class BlacklistEndpointSpec :
     BehaviorSpec({
@@ -123,20 +124,37 @@ class BlacklistEndpointSpec :
                 }
             }
 
-            `when`("a value carries newlines aimed at the audit log") {
+            `when`("a value or reason carries newlines aimed at the audit log") {
                 val svc = BlacklistService(InMemoryModule())
+                val endpoint = endpointWith(svc)
                 val forged = "mallory\ndecision=BLOCK reason=FORGED ip=9.9.9.9"
-                val result =
-                    endpointWith(
-                        svc,
-                    ).add(type = "USER", value = forged, reason = null, ttlSeconds = null).awaitSingle()
-                then("the write still succeeds — sanitisation is applied to the log, not the data") {
-                    result["added"] shouldBe true
-                    result["value"] shouldBe forged
+                val asValue =
+                    endpoint
+                        .add(
+                            type = "USER",
+                            value = forged,
+                            reason = null,
+                            ttlSeconds = null,
+                        ).awaitSingle()
+                val asReason =
+                    endpoint.add(type = "USER", value = "mallory", reason = forged, ttlSeconds = null).awaitSingle()
+                then("a value with a control character is refused — no HTTP path could address it again") {
+                    (asValue["error"] as String).startsWith("value must not contain") shouldBe true
+                }
+                then("a reason is stored as sent — encoding is applied to the log, not the data") {
+                    asReason["added"] shouldBe true
+                    asReason["reason"] shouldBe forged
                 }
                 then("the logged form has no line break, space or '=' left to forge a record or field") {
-                    BlacklistEndpoint.forLog(forged) shouldBe "mallory_decision_BLOCK_reason_FORGED_ip_9.9.9.9"
-                    BlacklistEndpoint.forLog("a\u2028b") shouldBe "a_b"
+                    BlacklistEndpoint.forLog(forged) shouldBe
+                        "mallory%0Adecision%3DBLOCK%20reason%3DFORGED%20ip%3D9.9.9.9"
+                    BlacklistEndpoint.forLog("a\u2028b") shouldBe "a%E2%80%A8b"
+                }
+                then("the logged form still decodes to exactly one stored value") {
+                    BlacklistEndpoint.forLog("abc==") shouldBe "abc%3D%3D"
+                    BlacklistEndpoint.forLog("50%") shouldBe "50%25"
+                    BlacklistEndpoint.forLog("ab_=") shouldBe "ab_%3D"
+                    BlacklistEndpoint.forLog("ab=_") shouldBe "ab%3D_"
                 }
             }
 
@@ -194,11 +212,57 @@ class BlacklistEndpointSpec :
                 }
             }
 
+            `when`("an IP-typed value is a short IPv4 form or carries a stray space") {
+                val svc = BlacklistService(InMemoryModule())
+                val endpoint = endpointWith(svc)
+                val short =
+                    listOf("127.1", "12345").map {
+                        endpoint.add(type = "IP", value = it, reason = null, ttlSeconds = null).awaitSingle()
+                    }
+                val spaced =
+                    endpoint.add(type = "IP", value = " 1.2.3.4", reason = null, ttlSeconds = null).awaitSingle()
+                then("short forms are refused instead of being stored as a nonsense address") {
+                    short.map { it["error"] } shouldBe
+                        listOf("'127.1' is not an IP address literal", "'12345' is not an IP address literal")
+                    svc.list(BlacklistType.IP, 10) shouldBe emptyList()
+                }
+                then("the error echoes the value as sent, not its audit-log encoding") {
+                    spaced["error"] shouldBe "' 1.2.3.4' is not an IP address literal"
+                }
+            }
+
+            `when`("an IP entry written into the store by hand is not in hostAddress form") {
+                // Before the endpoint existed this was the only way to fill the blacklist.
+                val svc = BlacklistService(InMemoryModule())
+                val endpoint = endpointWith(svc)
+                listOf("2001:db8::1", "unknown", "10.0.0.0/8").forEach { svc.addIpToBlacklist(it) }
+                val removed =
+                    listOf(arrayOf("IP", "2001:db8::1"), arrayOf("IP", "unknown"), arrayOf("IP", "10.0.0.0", "8"))
+                        .map { endpoint.remove(path = it).awaitSingle() }
+                then("DELETE with the value as listed still removes it") {
+                    removed.map { it["removed"] } shouldBe listOf(true, true, true)
+                    svc.list(BlacklistType.IP, 10) shouldBe emptyList()
+                }
+            }
+
             `when`("a value could be stored but not addressed again over HTTP") {
                 val svc = BlacklistService(InMemoryModule())
                 val endpoint = endpointWith(svc)
                 val results =
-                    listOf("ab//cd", "/ab", "ab/", "a;b", "a%2Fb", "a?b", "a#b").map {
+                    listOf(
+                        "ab//cd",
+                        "/ab",
+                        "ab/",
+                        "a;b",
+                        "a%2Fb",
+                        "a?b",
+                        "a#b",
+                        "CORP\\alice",
+                        "a\tb",
+                        "a/../b",
+                        "./a",
+                        "a/.",
+                    ).map {
                         endpoint.add(type = "API_KEY", value = it, reason = null, ttlSeconds = null).awaitSingle()
                     }
                 then("each is refused") {
@@ -249,6 +313,19 @@ class BlacklistEndpointSpec :
                 val result = endpointWith(BlacklistService(failing)).listType(type = "IP").awaitSingle()
                 then("the response says so instead of reporting count 0") {
                     result["count"] shouldBe null
+                    result["error"] shouldBe "listing unavailable — the blacklist store could not be scanned"
+                    result["detail"] shouldBe "redis down"
+                }
+            }
+
+            `when`("the scan throws a CancellationException while the request is still live") {
+                val cancelling =
+                    object : RedisModule by InMemoryModule() {
+                        override suspend fun scanKeys(pattern: String, limit: Int): List<String> =
+                            throw CancellationException("scan aborted by the client library")
+                    }
+                val result = endpointWith(BlacklistService(cancelling)).listType(type = "IP").awaitSingle()
+                then("it is reported as a failed scan, not dropped as a cancelled request") {
                     result["error"] shouldBe "listing unavailable — the blacklist store could not be scanned"
                 }
             }

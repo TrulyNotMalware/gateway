@@ -62,6 +62,7 @@ per-route `cors` metadata is ever introduced, the security chain does not see it
 | empty `jwt.issuers` | fatal in `prod` |
 | an issuer entry with blank `issuer` / `jwks-uri` / `audience` | fatal in `prod` |
 | duplicate issuer names | fatal in `prod` (resolver routes by `iss`, so last-write-wins would mask a misconfiguration) |
+| `blacklist.admin-list-limit` outside `1..500` (`BlacklistService.MAX_LIST_LIMIT`) | always fatal — the listing would silently clamp it |
 
 `MIN_GATEWAY_SHARED_SECRET_LEN = 32` mirrors `blog_be`'s own check — change both or neither.
 

@@ -78,9 +78,9 @@ class SecurityFilter(
             // Only the checks run under the deadline and the catch below. chain.filter stays outside
             // both: inside, a backend slower than timeoutMs was cancelled mid-response, and the
             // failure handler then ran the rest of the chain a second time. The timer sample is
-            // stopped once, after the try (so a metrics failure cannot be mistaken for a failed
-            // check and replace the decision) and before chain.filter (so it measures the checks
-            // alone rather than the downstream round trip).
+            // stopped once, after the try, and before chain.filter (so it measures the checks
+            // alone rather than the downstream round trip). SecurityMetrics swallows its own
+            // failures, so no metrics call here can fail the request or replace the decision.
             val sample = metrics.startCheckTimer()
             val (decision, outcome) =
                 try {
