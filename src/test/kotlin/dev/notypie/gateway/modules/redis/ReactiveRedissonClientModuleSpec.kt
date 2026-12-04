@@ -5,6 +5,8 @@ import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.BehaviorSpec
 import io.kotest.matchers.longs.shouldBeGreaterThan
 import io.kotest.matchers.shouldBe
+import io.micrometer.core.instrument.Meter
+import io.micrometer.core.instrument.config.MeterFilter
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry
 import io.mockk.every
 import io.mockk.mockk
@@ -42,7 +44,11 @@ class ReactiveRedissonClientModuleSpec :
             every { client.keys } returns keys
 
             `when`("three keys are requested") {
-                val result = ReactiveRedissonClientModule(client).scanKeys("k*", 3)
+                val result =
+                    ReactiveRedissonClientModule(
+                        client,
+                        meterRegistry = SimpleMeterRegistry(),
+                    ).scanKeys("k*", 3)
                 then("three distinct keys come back and the scan is cancelled") {
                     result shouldBe listOf("k1", "k2", "k3")
                     cancelled.get() shouldBe true
@@ -56,7 +62,7 @@ class ReactiveRedissonClientModuleSpec :
                 every { atomic.remainTimeToLive() } returns Mono.just(millis)
                 val client = mockk<RedissonReactiveClient>()
                 every { client.getAtomicLong(any<String>()) } returns atomic
-                return ReactiveRedissonClientModule(client)
+                return ReactiveRedissonClientModule(client, meterRegistry = SimpleMeterRegistry())
             }
 
             `when`("Redis reports a missing key (-2) or a key without expiry (-1)") {
@@ -91,7 +97,8 @@ class ReactiveRedissonClientModuleSpec :
             val client = mockk<RedissonReactiveClient>()
             every { client.getScript(any<Codec>()) } returns script
             val fallback = InMemoryRateLimitFallback()
-            val module = ReactiveRedissonClientModule(client, RedisFailureMode.HYBRID_IN_MEMORY, fallback)
+            val module =
+                ReactiveRedissonClientModule(client, RedisFailureMode.HYBRID_IN_MEMORY, fallback, SimpleMeterRegistry())
 
             `when`("the call fails while the coroutine is still active") {
                 val count = module.increment("rate_limit:ip:5.6.7.8", 1, 60)
@@ -133,6 +140,28 @@ class ReactiveRedissonClientModuleSpec :
                 }
             }
 
+            `when`("an increment fails while the metrics registry itself throws") {
+                val throwingRegistry =
+                    SimpleMeterRegistry().apply {
+                        config().meterFilter(
+                            object : MeterFilter {
+                                override fun map(id: Meter.Id): Meter.Id =
+                                    if (id.name.startsWith("gateway.redis")) error("metrics backend down") else id
+                            },
+                        )
+                    }
+                val count =
+                    ReactiveRedissonClientModule(
+                        scriptReturning(Mono.error(IllegalStateException("redis down"))),
+                        RedisFailureMode.HYBRID_IN_MEMORY,
+                        InMemoryRateLimitFallback(),
+                        throwingRegistry,
+                    ).increment("rate_limit:ip:7.7.7.9", 1, 60)
+                then("the in-memory fallback still counts the request — the metric cannot replace it") {
+                    count shouldBe 1L
+                }
+            }
+
             `when`("an increment is cancelled by the caller's deadline") {
                 val registry = SimpleMeterRegistry()
                 val module =
@@ -165,7 +194,8 @@ class ReactiveRedissonClientModuleSpec :
             val client = mockk<RedissonReactiveClient>()
             every { client.getScript(any<Codec>()) } returns script
             val fallback = InMemoryRateLimitFallback()
-            val module = ReactiveRedissonClientModule(client, RedisFailureMode.HYBRID_IN_MEMORY, fallback)
+            val module =
+                ReactiveRedissonClientModule(client, RedisFailureMode.HYBRID_IN_MEMORY, fallback, SimpleMeterRegistry())
 
             `when`("the caller's deadline cancels the call") {
                 shouldThrow<TimeoutCancellationException> {

@@ -66,6 +66,7 @@ class BlacklistEndpoint(
     private val appConfig: AppConfig,
 ) {
     private val auditLogger = KotlinLogging.logger("AUDIT")
+    private val logger = KotlinLogging.logger {}
 
     @ReadOperation
     fun listAll(): Mono<Map<String, Any>> =
@@ -117,7 +118,8 @@ class BlacklistEndpoint(
     ): Mono<Map<String, Any>> =
         mono {
             val parsed = parseType(type) ?: return@mono errorFor(type)
-            if (value.isBlank()) {
+            // isBlank() alone lets through text of only zero-width or other invisible characters.
+            if (isInvisible(value)) {
                 return@mono mapOf("error" to "value must not be blank")
             }
             if (value.length > MAX_VALUE_LENGTH) {
@@ -138,11 +140,11 @@ class BlacklistEndpoint(
             if (ttlSeconds != null && ttlSeconds !in 1..MAX_TTL_SECONDS) {
                 return@mono mapOf("error" to "ttlSeconds must be null (no expiry) or within 1..$MAX_TTL_SECONDS")
             }
-            val stored = reason?.takeIf { it.isNotBlank() } ?: "manual"
-            val ok = blacklistService.add(parsed, target, stored, ttlSeconds)
+            val stored = reason?.takeUnless { isInvisible(it) } ?: "manual"
+            val ok = blacklistService.add(type = parsed, value = target, reason = stored, ttlSeconds = ttlSeconds)
             auditLogger.warn {
                 "decision=BLACKLIST_ADD type=${parsed.name} value=${forLog(target)} " +
-                    "reason=${forLog(stored)} ttlSeconds=$ttlSeconds ok=$ok"
+                    "reason=${forLog(stored)} ttlSeconds=${ttlSeconds ?: "none"} ok=$ok"
             }
             mapOf("type" to parsed.name, "value" to target, "reason" to stored, "added" to ok)
         }
@@ -204,6 +206,7 @@ class BlacklistEndpoint(
 
     private fun listingFailure(type: BlacklistType, e: Exception): Map<String, Any> {
         val detail = e.message ?: e::class.java.simpleName
+        logger.warn(e) { "blacklist listing failed type=${type.name}" }
         auditLogger.warn { "decision=BLACKLIST_LIST_FAILED type=${type.name} error=${forLog(detail)}" }
         return mapOf(
             "error" to "listing unavailable — the blacklist store could not be scanned",
@@ -235,15 +238,25 @@ class BlacklistEndpoint(
      * because `%` is not addressable.
      */
     private fun normalize(type: BlacklistType, value: String): String? =
-        when {
-            type != BlacklistType.IP -> value
-            ':' !in value && value.count { it == '.' } != 3 -> null
-            else ->
-                try {
-                    InetAddress.ofLiteral(value).hostAddress
-                } catch (e: IllegalArgumentException) {
+        when (type) {
+            BlacklistType.USER, BlacklistType.API_KEY -> value
+            BlacklistType.IP ->
+                if (':' !in value && value.count { it == '.' } != 3) {
                     null
+                } else {
+                    try {
+                        InetAddress.ofLiteral(value).hostAddress
+                    } catch (e: IllegalArgumentException) {
+                        null
+                    }
                 }
+        }
+
+    /** True for empty text and text of only whitespace, control or format (zero-width, bidi) characters. */
+    private fun isInvisible(text: String): Boolean =
+        text.all {
+            it.isWhitespace() || it.isISOControl() || Character.isSpaceChar(it) ||
+                Character.getType(it) == Character.FORMAT.toInt()
         }
 
     private fun notAnIp(raw: String): Map<String, Any> =
@@ -269,19 +282,21 @@ class BlacklistEndpoint(
         )
 
     companion object {
-        const val MAX_VALUE_LENGTH = 256
-        const val MAX_REASON_LENGTH = 512
+        const val MAX_VALUE_LENGTH: Int = 256
+        const val MAX_REASON_LENGTH: Int = 512
 
         /** Input characters kept when echoing or logging; an encoded log value can be up to 9× longer. */
-        const val MAX_ECHOED_CHARS = 256
-        const val MAX_TTL_SECONDS = 365L * 24 * 60 * 60
+        const val MAX_ECHOED_CHARS: Int = 256
+        const val MAX_TTL_SECONDS: Long = 365L * 24 * 60 * 60
         private const val UNADDRESSABLE_CHARS = ";%?#\\\u2028\u2029"
         private const val TRUNCATED = "…(truncated)"
+        private const val HEX_DIGITS = "0123456789ABCDEF"
 
         /**
          * Caller-supplied text reaches the AUDIT log, which is line-oriented and parsed downstream.
          * Control characters could forge whole records, and whitespace or `=` could forge fields
-         * (`1.2.3.4 ok=true` placed before the real `ok=`), and a quote or backslash could swallow the
+         * (`1.2.3.4 ok=true` placed before the real `ok=`), a format character (U+202E) could reorder
+         * what a log viewer displays, and a quote or backslash could swallow the
          * fields after it in a logfmt parser. Those and `%` itself are percent-encoded as UTF-8, so the
          * logged value cannot forge or hide anything and RFC 3986 percent-decoding (not form decoding:
          * `+` stays `+`) gives back exactly what was stored: `abc==` logs as `abc%3D%3D`. A lone
@@ -295,12 +310,16 @@ class BlacklistEndpoint(
                         val needsEncoding =
                             cp == '%'.code || cp == '='.code || cp == '"'.code || cp == '\\'.code ||
                                 Character.isISOControl(cp) || Character.isWhitespace(cp) ||
-                                Character.isSpaceChar(cp) || cp in Char.MIN_SURROGATE.code..Char.MAX_SURROGATE.code
+                                Character.isSpaceChar(cp) || Character.getType(cp) == Character.FORMAT.toInt() ||
+                                cp in Char.MIN_SURROGATE.code..Char.MAX_SURROGATE.code
                         if (needsEncoding) {
                             val utf8Source = if (cp in Char.MIN_SURROGATE.code..Char.MAX_SURROGATE.code) 0xFFFD else cp
                             String(Character.toChars(utf8Source))
                                 .toByteArray(Charsets.UTF_8)
-                                .forEach { append("%%%02X".format(it)) }
+                                .forEach { byte ->
+                                    val b = byte.toInt() and 0xFF
+                                    append('%').append(HEX_DIGITS[b shr 4]).append(HEX_DIGITS[b and 0xF])
+                                }
                         } else {
                             appendCodePoint(cp)
                         }

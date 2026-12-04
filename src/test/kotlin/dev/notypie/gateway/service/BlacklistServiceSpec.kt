@@ -1,6 +1,7 @@
 package dev.notypie.gateway.service
 
 import dev.notypie.gateway.modules.redis.InMemoryModule
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.BehaviorSpec
 import io.kotest.matchers.longs.shouldBeGreaterThan
 import io.kotest.matchers.shouldBe
@@ -97,6 +98,18 @@ class BlacklistServiceSpec :
                 val svc = BlacklistService(InMemoryModule())
                 then("returns false (nothing to check)") {
                     svc.isAnyBlacklisted("", null) shouldBe false
+                }
+            }
+        }
+
+        given("a write with a non-positive TTL") {
+            `when`("ttlSeconds is 0 or negative") {
+                then("it is refused — Redis would reject it and the in-memory store would keep it forever") {
+                    listOf(0L, -1L).forEach { ttl ->
+                        shouldThrow<IllegalArgumentException> {
+                            BlacklistService(InMemoryModule()).add(BlacklistType.IP, "1.2.3.4", "manual", ttl)
+                        }
+                    }
                 }
             }
         }

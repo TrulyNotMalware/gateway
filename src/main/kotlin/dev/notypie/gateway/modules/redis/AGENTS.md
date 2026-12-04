@@ -81,8 +81,9 @@ field.
 `gateway.redis.operation.failures{operation,failureMode}` on the fallback path. This matters most
 under `HYBRID_IN_MEMORY`, which absorbs an outage silently — the request still succeeds, so
 without the counter nothing signals that the cluster-wide counters have stopped working. The
-`MeterRegistry` is a nullable constructor argument because this class is built by hand in
-`RedisConfiguration` rather than component-scanned.
+`MeterRegistry` is a required constructor argument, passed by hand in `RedisConfiguration` because
+this class is not component-scanned. The counter call catches its own failure, so a throwing
+registry cannot skip the `HYBRID_IN_MEMORY` fallback that runs after it.
 
 **Both in-memory classes are `CoroutineScope` + `DisposableBean`** with a `@PostConstruct` cleanup
 loop every 5 minutes and `job.cancel()` + `clear()` on destroy. A new map-backed class here needs

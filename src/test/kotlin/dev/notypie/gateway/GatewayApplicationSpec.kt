@@ -195,16 +195,18 @@ class GatewayApplicationSpec : BehaviorSpec() {
             }
 
             `when`("a value containing '/' is added, read back and deleted") {
-                client()
-                    .post()
-                    .uri("/actuator/blacklist")
-                    .contentType(MediaType.APPLICATION_JSON)
-                    .bodyValue("""{"type":"API_KEY","value":"ab/cd","reason":"leaked"}""")
-                    .statusAndBody()
+                val added =
+                    client()
+                        .post()
+                        .uri("/actuator/blacklist")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .bodyValue("""{"type":"API_KEY","value":"ab/cd","reason":"leaked"}""")
+                        .statusAndBody()
                 val checked = client().get().uri("/actuator/blacklist/API_KEY/ab/cd").statusAndBody()
                 val removed = client().delete().uri("/actuator/blacklist/API_KEY/ab/cd").statusAndBody()
                 val after = client().get().uri("/actuator/blacklist/API_KEY/ab/cd").statusAndBody()
                 then("every segment after the type is part of the value") {
+                    added.second shouldContain "\"added\":true"
                     checked.second shouldContain "\"blacklisted\":true"
                     checked.second shouldContain "\"value\":\"ab/cd\""
                     removed.second shouldContain "\"removed\":true"

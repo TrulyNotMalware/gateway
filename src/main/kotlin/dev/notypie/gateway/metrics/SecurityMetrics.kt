@@ -6,6 +6,7 @@ import io.micrometer.core.instrument.Clock
 import io.micrometer.core.instrument.MeterRegistry
 import io.micrometer.core.instrument.Timer
 import org.springframework.stereotype.Component
+import java.time.Duration
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -28,7 +29,7 @@ class SecurityMetrics(
     private val logger = KotlinLogging.logger {}
 
     /** Meters whose failure has been logged at WARN; later failures go to DEBUG, so a broken registry does not log on every request. */
-    private val warned = ConcurrentHashMap.newKeySet<String>()
+    private val warned: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
     /** A request was refused. `reason` matches the audit log's `reason=` field. */
     fun recordBlock(reason: String): Unit =
@@ -73,6 +74,10 @@ class SecurityMetrics(
                     .builder(CHECK_DURATION)
                     .tag("outcome", outcome)
                     .publishPercentileHistogram()
+                    // Bounded so the histogram does not publish Micrometer's default 1 ms–30 s buckets
+                    // per outcome on every pod; checks are cut at security.timeout-ms (1 s in prod).
+                    .minimumExpectedValue(Duration.ofMillis(1))
+                    .maximumExpectedValue(Duration.ofSeconds(5))
                     .register(registry),
             )
         }
@@ -87,17 +92,15 @@ class SecurityMetrics(
 
     private fun reportFailure(meter: String, e: Exception) {
         if (warned.add(meter)) {
-            logger.warn {
-                "metric $meter not recorded (further failures are logged at DEBUG): ${e::class.java.simpleName}: ${e.message}"
-            }
+            logger.warn(e) { "metric $meter not recorded (further failures are logged at DEBUG)" }
         } else {
-            logger.debug { "metric $meter not recorded: ${e::class.java.simpleName}: ${e.message}" }
+            logger.debug(e) { "metric $meter not recorded" }
         }
     }
 
     companion object {
-        const val BLOCKS = "gateway.security.blocks"
-        const val CHECK_FAILURES = "gateway.security.check.failures"
-        const val CHECK_DURATION = "gateway.security.check.duration"
+        const val BLOCKS: String = "gateway.security.blocks"
+        const val CHECK_FAILURES: String = "gateway.security.check.failures"
+        const val CHECK_DURATION: String = "gateway.security.check.duration"
     }
 }

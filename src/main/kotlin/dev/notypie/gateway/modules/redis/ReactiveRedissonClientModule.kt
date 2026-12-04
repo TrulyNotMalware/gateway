@@ -12,6 +12,7 @@ import org.redisson.api.RedissonReactiveClient
 import org.redisson.api.options.KeysScanOptions
 import org.redisson.client.codec.LongCodec
 import java.time.Duration
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.cancellation.CancellationException
 
 val logger = KotlinLogging.logger { }
@@ -30,8 +31,8 @@ class ReactiveRedissonClientModule(
     val client: RedissonReactiveClient,
     private val redisFailureMode: RedisFailureMode = RedisFailureMode.FAIL_OPEN,
     private val inMemoryFallback: InMemoryRateLimitFallback? = null,
-    // Optional so the class stays constructible in tests without a registry.
-    private val meterRegistry: MeterRegistry? = null,
+    // Required: without it the outage signal (gateway.redis.operation.failures) silently disappears.
+    private val meterRegistry: MeterRegistry,
 ) : RedisModule {
     init {
         // Configuration error rather than a runtime NPE — surface it at boot so a misconfigured
@@ -159,14 +160,27 @@ class ReactiveRedissonClientModule(
                 // would read "nothing is blocked" when the truth is "we cannot tell".
             }.getOrThrow()
 
+    /**
+     * Runs inside the failure path, before the fallback. A throwing registry or MeterFilter must not
+     * replace the fallback (HYBRID would lose its per-pod count) or the Redis exception, so the
+     * metric's own failure is caught here and logged once.
+     */
     private fun countRedisFailure(operation: String) {
-        meterRegistry
-            ?.counter(
-                "gateway.redis.operation.failures",
-                "operation",
-                operation,
-                "failureMode",
-                redisFailureMode.name,
-            )?.increment()
+        try {
+            meterRegistry
+                .counter(
+                    "gateway.redis.operation.failures",
+                    "operation",
+                    operation,
+                    "failureMode",
+                    redisFailureMode.name,
+                ).increment()
+        } catch (e: Exception) {
+            if (metricFailureLogged.compareAndSet(false, true)) {
+                logger.warn(e) { "gateway.redis.operation.failures not recorded (further failures are not logged)" }
+            }
+        }
     }
+
+    private val metricFailureLogged = AtomicBoolean(false)
 }

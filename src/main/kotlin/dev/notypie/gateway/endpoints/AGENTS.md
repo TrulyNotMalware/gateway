@@ -49,11 +49,14 @@ Keep the default off. The management port has no authentication.
   `IP/127.0.0.1` and every HTTP lookup and delete missed the stored key while the unit spec, which
   calls the methods directly, passed. `GatewayApplicationSpec` pins this through the real mapping.
 - **Everything caller-supplied is encoded before it reaches the AUDIT log** (`forLog`: `%`, `=`,
-  whitespace and control characters percent-encoded as UTF-8, length bounded), so the logged value
+  `"`, `\`, whitespace, control and format characters such as U+202E percent-encoded as UTF-8,
+  length bounded), so the logged value
   can be decoded back to exactly what was stored. Text echoed in a JSON response goes through
   `forResponse` instead (length bound only), so the operator sees what they sent. The log is line-oriented and parsed downstream, so a
   newline in a submitted value would otherwise forge whole audit records — and this port has no
   caller authentication, so "the caller is trusted" is not available as an argument.
+- A value made only of whitespace, control or format characters (a zero-width space) is refused as
+  blank, and such a reason falls back to `manual`: `isBlank()` alone lets them through.
 - `value` and `reason` are length-capped (`MAX_VALUE_LENGTH`, `MAX_REASON_LENGTH`) before any
   write. That bounds each entry, not their number: an unauthenticated caller can still add many
   distinct entries without a TTL.
@@ -71,7 +74,8 @@ Keep the default off. The management port has no authentication.
 - `check` answers whether `SecurityFilter` would block the value, so it looks only at the
   `hostAddress` form. `remove` deletes the value exactly as given first, so an entry written into
   Redis by hand in another form (`2001:db8::1`, `10.0.0.0/8`, `unknown`) can still be removed; only
-  when that key is absent does it try the `hostAddress` form. It never deletes both: a junk key like
+  when that key is absent does it try the `hostAddress` form. That fallback also catches other
+  spellings of the same address (`010.0.0.1`, `::ffff:10.0.0.1` → `10.0.0.1`). It never deletes both: a junk key like
   `010.000.000.001` would otherwise take the live `10.0.0.1` entry with it. The response `value` and
   the audit line's `value=` name the key actually removed (`requested=` is what the caller sent). A
   short form such as `127.1` is not normalised, so `DELETE /IP/127.1` targets only that literal key.

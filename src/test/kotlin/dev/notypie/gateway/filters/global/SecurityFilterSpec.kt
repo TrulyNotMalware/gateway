@@ -16,6 +16,8 @@ import io.kotest.matchers.string.shouldContain
 import io.micrometer.core.instrument.Meter
 import io.micrometer.core.instrument.config.MeterFilter
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry
+import io.micrometer.prometheusmetrics.PrometheusConfig
+import io.micrometer.prometheusmetrics.PrometheusMeterRegistry
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.reactor.awaitSingleOrNull
@@ -1039,6 +1041,34 @@ class SecurityFilterSpec :
                 }
             }
 
+            `when`("the duration histogram is scraped by Prometheus") {
+                val prometheus = PrometheusMeterRegistry(PrometheusConfig.DEFAULT)
+                val scrapedBlacklist = BlacklistService(InMemoryModule())
+                scrapedBlacklist.addIpToBlacklist("11.11.11.13")
+                SecurityFilter(
+                    scrapedBlacklist,
+                    RateLimitService(InMemoryModule()),
+                    cfg,
+                    jsonMapper,
+                    resolver,
+                    SecurityMetrics(prometheus),
+                ).filter(
+                    MockServerWebExchange.from(
+                        MockServerHttpRequest.get("/v1/posts").remoteAddress(InetSocketAddress("11.11.11.13", 0)),
+                    ),
+                    GatewayFilterChain { Mono.empty() },
+                ).awaitSingleOrNull()
+                val buckets =
+                    Regex("""gateway_security_check_duration_seconds_bucket\{[^}]*le="([0-9.E+-]+)"""")
+                        .findAll(prometheus.scrape())
+                        .map { it.groupValues[1].toDouble() }
+                        .toList()
+                then("its buckets stop at 5 s instead of Micrometer's default 30 s") {
+                    buckets.isNotEmpty() shouldBe true
+                    buckets.max() shouldBe 5.0
+                }
+            }
+
             `when`("the check itself fails under FAIL_CLOSED") {
                 val failingRegistry = SimpleMeterRegistry()
                 val failing =
@@ -1215,6 +1245,7 @@ class SecurityFilterSpec :
             }
 
             `when`("a request presents no API key from the same IP") {
+                blacklist.addApiKeyToBlacklist("known-key", "leaked")
                 val ex = request(null)
                 var passed = false
                 filter
@@ -1235,6 +1266,7 @@ class SecurityFilterSpec :
             // Regression: CancellationException extends Exception, so the generic catch used to
             // swallow client cancellation, count it as a check failure, and still forward
             // downstream under FAIL_OPEN / HYBRID.
+            val checkStarted = AtomicBoolean(false)
             val stalling =
                 object : RedisModule {
                     override suspend fun set(key: String, value: String, ttlSeconds: Long?) = true
@@ -1242,6 +1274,7 @@ class SecurityFilterSpec :
                     override suspend fun get(key: String): String? = null
 
                     override suspend fun exists(key: String): Boolean {
+                        checkStarted.set(true)
                         delay(10_000)
                         return false
                     }
@@ -1276,7 +1309,7 @@ class SecurityFilterSpec :
                 )
 
             `when`("the subscription is cancelled before the check completes") {
-                var passed = false
+                val passed = AtomicBoolean(false)
                 val ex =
                     MockServerWebExchange.from(
                         MockServerHttpRequest
@@ -1288,16 +1321,29 @@ class SecurityFilterSpec :
                         .filter(
                             ex,
                             GatewayFilterChain {
-                                passed = true
+                                passed.set(true)
                                 Mono.empty()
                             },
                         ).subscribe()
-                delay(200)
+                eventually(5.seconds) { checkStarted.get() shouldBe true }
                 disposable.dispose()
-                delay(200)
+                eventually(5.seconds) {
+                    registry
+                        .find(SecurityMetrics.CHECK_DURATION)
+                        .tag("outcome", "cancelled")
+                        .timer()
+                        ?.count() shouldBe 1L
+                }
 
                 then("the downstream is never invoked for an abandoned request") {
-                    passed shouldBe false
+                    passed.get() shouldBe false
+                }
+
+                then("the check duration is recorded once, as cancelled") {
+                    registry
+                        .find(SecurityMetrics.CHECK_DURATION)
+                        .timers()
+                        .associate { it.id.getTag("outcome") to it.count() } shouldBe mapOf("cancelled" to 1L)
                 }
 
                 then("cancellation is not recorded as a security-check failure") {

@@ -29,8 +29,8 @@ cluster-wide counters have stopped working and every pod is now throttling on it
 
 A fourth, `gateway.redis.operation.failures` (`operation`, `failureMode`), is emitted from
 `../modules/redis/ReactiveRedissonClientModule` — that class is constructed by hand in
-`RedisConfiguration`, so its registry arrives as a nullable constructor argument rather than by
-injection.
+`RedisConfiguration`, so its registry is passed in there rather than injected. The argument is
+required: leaving it out would silently drop the outage signal.
 
 ### Working In This Directory
 - `reason` on the block counter is the same string as the audit log's `reason=` field. Keep them
@@ -43,7 +43,11 @@ injection.
   decision, so a throwing registry or `MeterFilter` must neither fail the request nor turn a block
   into an allow under `FAIL_OPEN`. `SecurityFilterSpec` pins this with a registry that throws. The
   first failure per meter is logged at WARN and later ones at DEBUG, so a broken registry does not
-  log on every request.
+  log on every request. The Redis module's failure counter is guarded the same way: it runs before
+  the `HYBRID_IN_MEMORY` fallback, so a throwing registry would otherwise skip the fallback.
+- `gateway.security.check.duration` publishes a percentile histogram bounded to 1 ms–5 s (checks
+  are cut at `security.timeout-ms`, 1 s in prod). Without the bound Micrometer publishes its
+  default 1 ms–30 s buckets for every `outcome` on every pod.
 
 ### Testing Requirements
 Assert against a `SimpleMeterRegistry` — see the metrics cases at the end of

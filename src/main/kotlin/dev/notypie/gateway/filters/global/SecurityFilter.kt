@@ -88,9 +88,13 @@ class SecurityFilter(
                         withTimeout(config.timeoutMs) {
                             evaluate(clientIp = clientIp, userId = userId, endpoint = endpoint, apiKey = apiKey)
                         }
-                    decided to if (decided is Decision.Allow) "allowed" else "blocked"
+                    decided to
+                        when (decided) {
+                            is Decision.Allow -> "allowed"
+                            is Decision.Block -> "blocked"
+                        }
                 } catch (e: TimeoutCancellationException) {
-                    handleSecurityCheckFailure(clientIp, "timeout", e) to "timeout"
+                    handleSecurityCheckFailure(clientIp = clientIp, kind = "timeout", cause = e) to "timeout"
                 } catch (e: CancellationException) {
                     // Cancelled exchange (client gone): rethrow, it is not a check failure. A
                     // CancellationException raised as an error by a library while the exchange is
@@ -99,9 +103,9 @@ class SecurityFilter(
                         metrics.stopCheckTimer(sample, "cancelled")
                         throw e
                     }
-                    handleSecurityCheckFailure(clientIp, "exception", e) to "exception"
+                    handleSecurityCheckFailure(clientIp = clientIp, kind = "exception", cause = e) to "exception"
                 } catch (e: Exception) {
-                    handleSecurityCheckFailure(clientIp, "exception", e) to "exception"
+                    handleSecurityCheckFailure(clientIp = clientIp, kind = "exception", cause = e) to "exception"
                 }
             metrics.stopCheckTimer(sample, outcome)
 

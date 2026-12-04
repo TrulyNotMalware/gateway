@@ -58,6 +58,57 @@ class BlacklistEndpointSpec :
                 }
             }
 
+            `when`("a value or reason is made only of invisible characters") {
+                val svc = BlacklistService(InMemoryModule())
+                val endpoint = endpointWith(svc)
+                val zeroWidth =
+                    endpoint.add(type = "USER", value = "\u200B", reason = null, ttlSeconds = null).awaitSingle()
+                val invisibleReason =
+                    endpoint
+                        .add(
+                            type = "USER",
+                            value = "mallory",
+                            reason = "\u200B\u200B",
+                            ttlSeconds = null,
+                        ).awaitSingle()
+                then("the value is refused like a blank one and nothing is stored for it") {
+                    zeroWidth["error"] shouldBe "value must not be blank"
+                }
+                then("the reason falls back to 'manual' instead of rendering as nothing") {
+                    invisibleReason["reason"] shouldBe "manual"
+                }
+            }
+
+            `when`("values sit exactly on the accepted bounds") {
+                val svc = BlacklistService(InMemoryModule())
+                val endpoint = endpointWith(svc)
+                val oneSecond =
+                    endpoint.add(type = "IP", value = "1.2.3.4", reason = null, ttlSeconds = 1).awaitSingle()
+                val maxValue =
+                    endpoint
+                        .add(
+                            type = "USER",
+                            value = "u".repeat(BlacklistEndpoint.MAX_VALUE_LENGTH),
+                            reason = "r".repeat(BlacklistEndpoint.MAX_REASON_LENGTH),
+                            ttlSeconds = null,
+                        ).awaitSingle()
+                then("they are accepted") {
+                    oneSecond["added"] shouldBe true
+                    maxValue["added"] shouldBe true
+                }
+            }
+
+            `when`("an entry that does not exist is removed, or a non-IP is checked as an IP") {
+                val svc = BlacklistService(InMemoryModule())
+                val endpoint = endpointWith(svc)
+                val removed = endpoint.remove(path = arrayOf("USER", "nobody")).awaitSingle()
+                val checked = endpoint.check(path = arrayOf("IP", "example.com")).awaitSingle()
+                then("remove answers false and check reports the type error") {
+                    removed["removed"] shouldBe false
+                    checked["error"] shouldBe "'example.com' is not an IP address literal"
+                }
+            }
+
             `when`("an unknown type is used") {
                 val svc = BlacklistService(InMemoryModule())
                 val result = endpointWith(svc).check(path = arrayOf("banana", "x")).awaitSingle()
@@ -157,6 +208,7 @@ class BlacklistEndpointSpec :
                     BlacklistEndpoint.forLog("ab=_") shouldBe "ab%3D_"
                     BlacklistEndpoint.forLog("say \"hi\" \\ ok") shouldBe "say%20%22hi%22%20%5C%20ok"
                     BlacklistEndpoint.forLog("a\uD83D\uDE00") shouldBe "a\uD83D\uDE00"
+                    BlacklistEndpoint.forLog("a\u202Eb\u200B") shouldBe "a%E2%80%AEb%E2%80%8B"
                 }
                 then("truncation never splits a surrogate pair, and a lone surrogate logs as U+FFFD") {
                     BlacklistEndpoint.forLog("x".repeat(255) + "\uD83D\uDE00") shouldBe "x".repeat(255) + "…(truncated)"

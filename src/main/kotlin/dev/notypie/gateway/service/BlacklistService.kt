@@ -18,7 +18,7 @@ class BlacklistService(
         private const val API_KEY_BLACKLIST_KEY = "${BLACKLIST_KEY_PREFIX}api_key:"
 
         /** Hard ceiling on the entries one admin listing returns (and reads value + TTL for). */
-        const val MAX_LIST_LIMIT = 500
+        const val MAX_LIST_LIMIT: Int = 500
     }
 
     /**
@@ -49,7 +49,13 @@ class BlacklistService(
         value: String,
         reason: String,
         ttlSeconds: Long? = null,
-    ): Boolean = redisModule.set(keyOf(type, value), reason, ttlSeconds)
+    ): Boolean {
+        // Redis refuses a non-positive TTL while the in-memory store would keep the entry forever.
+        require(
+            ttlSeconds == null || ttlSeconds > 0,
+        ) { "ttlSeconds must be null (no expiry) or positive, was $ttlSeconds" }
+        return redisModule.set(key = keyOf(type, value), value = reason, ttlSeconds = ttlSeconds)
+    }
 
     /** @return true when an entry existed and was removed. */
     suspend fun remove(type: BlacklistType, value: String): Boolean = redisModule.delete(keyOf(type, value))
