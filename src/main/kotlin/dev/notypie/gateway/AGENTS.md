@@ -30,6 +30,8 @@ by hand in `configurations/RedisConfiguration.kt`. Do not "simplify" this by rem
 | `service/` | `BlacklistService`, `RateLimitService` (see `service/AGENTS.md`) |
 | `modules/` | Storage abstraction over Redis / in-memory (see `modules/AGENTS.md`) |
 | `controllers/` | Circuit-breaker fallback endpoints (see `controllers/AGENTS.md`) |
+| `endpoints/` | Actuator endpoints on the management port — blacklist admin (see `endpoints/AGENTS.md`) |
+| `metrics/` | Micrometer instrumentation for the security path (see `metrics/AGENTS.md`) |
 
 ## For AI Agents
 
@@ -58,7 +60,7 @@ Anything that injects a header downstream services trust must sit **after** `-20
   an externally supplied value reach a backend is a privilege-escalation bug, not a style issue.
 
 ### Testing Requirements
-Every class here has a mirrored `*Spec.kt` under `src/test`. `SecurityFilterSpec` (528 lines) is
+Every class here has a mirrored `*Spec.kt` under `src/test`. `SecurityFilterSpec` (the largest spec) is
 the widest net — run it after any pipeline change.
 
 ## Dependencies

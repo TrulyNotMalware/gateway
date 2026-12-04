@@ -12,7 +12,7 @@ registered is decided entirely by `@Conditional` in `../../configurations/RedisC
 
 | File | Description |
 |------|-------------|
-| `RedisModule.kt` | The interface: `set`, `get`, `exists`, `delete`, `increment`, `remainingTtl` — all `suspend` |
+| `RedisModule.kt` | The interface: `set`, `get`, `exists`, `delete`, `increment`, `remainingTtl`, `scanKeys` — all `suspend` |
 | `ReactiveRedissonClientModule.kt` | Production implementation over `RedissonReactiveClient` |
 | `InMemoryModule.kt` | Full `RedisModule` over `ConcurrentHashMap`; used when `redis.mode=NONE` or `blacklist.storage-mode=IN_MEMORY`. Also the standard test double |
 | `InMemoryRateLimitFallback.kt` | *Not* a `RedisModule` — only `increment` + `remainingTtl`, used by `HYBRID_IN_MEMORY` when a live Redis call throws |
@@ -63,6 +63,27 @@ the key's TTL ran out. It used to add to the stale entry and keep its past deadl
 
 **The `HYBRID_IN_MEMORY` + null-fallback combination is rejected in the constructor** via `require`,
 so a misconfigured deployment fails in the startup log rather than on the first Redis hiccup.
+
+**`scanKeys` is admin-only.** It backs the blacklist listing and is SCAN-based (Redisson iterates
+every master on a cluster). The reactive Redisson client ignores `KeysScanOptions.limit`
+(4.8.0), so the module bounds the result with `distinct().take(limit)`, which cancels the SCAN
+once enough keys arrived; a sparse match can still walk the whole keyspace first. Never call it
+from the request path — it walks the keyspace. `InMemoryModule` implements it with a small
+`*`/`?` glob translation and drops entries whose TTL has already passed.
+
+**`scanKeys` propagates its failure** rather than degrading to an empty list, joining `exists` as
+the second deliberate exception to the quiet-degradation rule. `count: 0` for a Redis outage is
+indistinguishable from a genuinely empty blacklist, and an operator would read "nothing is
+blocked" when the truth is "we cannot tell". `BlacklistEndpoint` catches it and reports an error
+field.
+
+**Redis failures are counted, not just logged.** `increment`, `remainingTtl` and `scanKeys` bump
+`gateway.redis.operation.failures{operation,failureMode}` on the fallback path. This matters most
+under `HYBRID_IN_MEMORY`, which absorbs an outage silently — the request still succeeds, so
+without the counter nothing signals that the cluster-wide counters have stopped working. The
+`MeterRegistry` is a required constructor argument, passed by hand in `RedisConfiguration` because
+this class is not component-scanned. The counter call catches its own failure, so a throwing
+registry cannot skip the `HYBRID_IN_MEMORY` fallback that runs after it.
 
 **Both in-memory classes are `CoroutineScope` + `DisposableBean`** with a `@PostConstruct` cleanup
 loop every 5 minutes and `job.cancel()` + `clear()` on destroy. A new map-backed class here needs

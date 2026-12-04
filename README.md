@@ -2,8 +2,10 @@
 
 ## Features
 
-- **Blacklist Filtering**: Block requests from specific IPs or user IDs
-  (`BlacklistType.API_KEY` exists but is not wired into the request path yet)
+- **Blacklist Filtering**: Block requests by IP, user ID or API key, managed
+  through an opt-in admin endpoint on the management port. An API key entry is
+  checked only for keys listed in `allowedApiKeys` and only when the client sends
+  the key — omitting the header bypasses it, so it is not a revocation mechanism
 - **Redis Integration**: Support for both Redis cluster and standalone configurations
 - **Reactive Programming**: Built with Spring WebFlux and Kotlin Coroutines
 - **Kubernetes Ready**: Includes deployment configurations for Kubernetes
@@ -141,13 +143,55 @@ removing protection entirely.
 
 > ⚠️ **Blacklist is NOT independent of Redis.** Blacklist entries live in Redis
 > too, and the in-memory fallback covers **only** the rate-limit counters — it
-> does **not** back the blacklist. So on a Redis outage the blacklist check is
-> effectively bypassed regardless of mode (it returns "not blacklisted"). This
-> is another reason to avoid `FAIL_OPEN`: with it, *both* rate-limiting and
-> blacklisting are off during an outage.
+> does **not** back the blacklist. On a Redis outage the blacklist lookup fails
+> and the security check follows the failure stance: `FAIL_CLOSED` refuses the
+> request (429 `RATE_LIMITED`), while `FAIL_OPEN` and `HYBRID_IN_MEMORY` let it
+> through without a blacklist check. This is another reason to avoid
+> `FAIL_OPEN`: with it, *both* rate-limiting and blacklisting are off during an
+> outage.
 
 Switch stance with `APP_CONFIG_SECURITY_REDIS_FAILURE_MODE: "FAIL_CLOSED"` (or
 `HYBRID_IN_MEMORY`) in the ConfigMap — no code change.
+
+### Blacklist admin endpoint
+
+Entries are managed through an actuator endpoint on the management port
+(8081), never the public one:
+
+```
+GET    /actuator/blacklist                 # counts + entries for every type
+GET    /actuator/blacklist/{type}          # entries of one type (IP | USER | API_KEY)
+GET    /actuator/blacklist/{type}/{value}  # is this value blacklisted?
+POST   /actuator/blacklist                 # {"type","value","reason","ttlSeconds"}
+DELETE /actuator/blacklist/{type}/{value}
+```
+
+The management port has **no authentication**; only
+`src/main/resources/k8s/networkpolicy.yaml` restricts it. The endpoint is
+therefore off by default and registers only when
+`APP_CONFIG_BLACKLIST_ADMIN_ENABLED: "true"` is set (and `blacklist` is in the
+actuator exposure list, which prod already has). Turn it on only where the CNI
+enforces NetworkPolicy. Every change is written to the `AUDIT` logger as
+`decision=BLACKLIST_ADD` / `BLACKLIST_REMOVE` (without a caller identity — the
+port is unauthenticated); listings use SCAN, never `KEYS`, and return at most
+`admin-list-limit` entries per type. IPs are stored in `InetAddress.hostAddress`
+form (IPv6 uncompressed: `2001:db8:0:0:0:0:0:1`), the form the filter compares
+against; write hand-made `blacklist:ip:*` keys the same way. `ttlSeconds` must
+be omitted (no expiry) or within one year. Because the value travels in the
+URL path, values that could not be addressed again are refused (for example a
+base64 API key starting with `/` or containing `//`). The local profile
+serves this endpoint on 8080 with no management port.
+
+### Security metrics
+
+Scraped from `:8081/actuator/prometheus`:
+
+| Meter | Tags | Meaning |
+|---|---|---|
+| `gateway.security.blocks` | `reason` | Requests refused (`BLACKLISTED`, `RATE_LIMITED`, `ACCESS_DENIED`); under `FAIL_CLOSED` a failed check is also counted as `RATE_LIMITED` |
+| `gateway.security.check.failures` | `kind`, `failureMode`, `outcome` | The check timed out or threw and the failure stance decided |
+| `gateway.security.check.duration` | `outcome` | Time spent in the blacklist + rate-limit check alone |
+| `gateway.redis.operation.failures` | `operation`, `failureMode` | Redis calls that fell back — the only signal that `HYBRID_IN_MEMORY` is absorbing an outage |
 
 **Slow Redis (timeout) edge case**: when Redis stalls past
 `security.timeoutMs`, the parallel security check is cancelled *before* the

@@ -2,14 +2,17 @@ package dev.notypie.gateway.modules.redis
 
 import dev.notypie.gateway.configurations.RedisFailureMode
 import io.github.oshai.kotlinlogging.KotlinLogging
+import io.micrometer.core.instrument.MeterRegistry
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.reactive.awaitFirstOrNull
 import kotlinx.coroutines.reactive.awaitSingle
 import org.redisson.api.RScript
 import org.redisson.api.RedissonReactiveClient
+import org.redisson.api.options.KeysScanOptions
 import org.redisson.client.codec.LongCodec
 import java.time.Duration
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.cancellation.CancellationException
 
 val logger = KotlinLogging.logger { }
@@ -28,6 +31,8 @@ class ReactiveRedissonClientModule(
     val client: RedissonReactiveClient,
     private val redisFailureMode: RedisFailureMode = RedisFailureMode.FAIL_OPEN,
     private val inMemoryFallback: InMemoryRateLimitFallback? = null,
+    // Required: without it the outage signal (gateway.redis.operation.failures) silently disappears.
+    private val meterRegistry: MeterRegistry,
 ) : RedisModule {
     init {
         // Configuration error rather than a runtime NPE — surface it at boot so a misconfigured
@@ -104,6 +109,9 @@ class ReactiveRedissonClientModule(
             .onFailure { ex ->
                 logger.error { "Failed to increment key=$key count=$count, exception=${ex.message}" }
             }.getOrElse {
+                // Without this counter a degraded Redis is invisible: HYBRID silently absorbs the
+                // failure and the request still succeeds, so nothing else signals the outage.
+                countRedisFailure("increment")
                 when (redisFailureMode) {
                     RedisFailureMode.FAIL_OPEN -> 0L
                     RedisFailureMode.FAIL_CLOSED -> Long.MAX_VALUE
@@ -120,6 +128,7 @@ class ReactiveRedissonClientModule(
             .onFailure { ex ->
                 logger.error { "Failed to get remaining TTL key=$key, exception=${ex.message}" }
             }.getOrElse {
+                countRedisFailure("remainingTtl")
                 // FAIL_OPEN / FAIL_CLOSED both surface -2 (key missing) so the response header
                 // shows "no info" rather than a fabricated TTL — only HYBRID has real per-pod
                 // window state to read from.
@@ -128,4 +137,50 @@ class ReactiveRedissonClientModule(
                     RedisFailureMode.HYBRID_IN_MEMORY -> inMemoryFallback!!.remainingTtl(key)
                 }
             }
+
+    // SCAN-based (Redisson iterates every master on a cluster); never KEYS. Admin path only —
+    // the request path must not scan. The reactive client ignores KeysScanOptions.limit (Redisson
+    // 4.8.0: RedissonKeysReactive reads only pattern, chunk size and type), so `take` is the bound:
+    // it cancels the SCAN once `limit` keys have arrived. SCAN may return a key twice, hence
+    // `distinct`. A sparse match can still walk the whole keyspace before `limit` keys arrive.
+    override suspend fun scanKeys(pattern: String, limit: Int): List<String> =
+        runCatching {
+            client.keys
+                .getKeys(KeysScanOptions.defaults().pattern(pattern))
+                .distinct()
+                .take(limit.toLong())
+                .collectList()
+                .awaitSingle()
+        }.rethrowCancellation()
+            .onFailure { ex ->
+                countRedisFailure("scanKeys")
+                logger.error { "Failed to scan keys pattern=$pattern, exception=${ex.message}" }
+                // Deliberately NOT swallowed. Returning an empty list would render a Redis outage
+                // as `count: 0`, indistinguishable from a genuinely empty blacklist — an operator
+                // would read "nothing is blocked" when the truth is "we cannot tell".
+            }.getOrThrow()
+
+    /**
+     * Runs inside the failure path, before the fallback. A throwing registry or MeterFilter must not
+     * replace the fallback (HYBRID would lose its per-pod count) or the Redis exception, so the
+     * metric's own failure is caught here and logged once.
+     */
+    private fun countRedisFailure(operation: String) {
+        try {
+            meterRegistry
+                .counter(
+                    "gateway.redis.operation.failures",
+                    "operation",
+                    operation,
+                    "failureMode",
+                    redisFailureMode.name,
+                ).increment()
+        } catch (e: Exception) {
+            if (metricFailureLogged.compareAndSet(false, true)) {
+                logger.warn(e) { "gateway.redis.operation.failures not recorded (further failures are not logged)" }
+            }
+        }
+    }
+
+    private val metricFailureLogged = AtomicBoolean(false)
 }

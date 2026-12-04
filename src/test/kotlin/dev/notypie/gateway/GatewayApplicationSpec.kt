@@ -12,11 +12,14 @@ import com.nimbusds.jwt.SignedJWT
 import io.kotest.core.spec.style.BehaviorSpec
 import io.kotest.extensions.spring.SpringExtension
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
 import kotlinx.coroutines.reactor.awaitSingle
 import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.web.server.LocalServerPort
 import org.springframework.http.HttpHeaders
 import org.springframework.http.HttpStatus
+import org.springframework.http.HttpStatusCode
+import org.springframework.http.MediaType
 import org.springframework.test.context.DynamicPropertyRegistry
 import org.springframework.test.context.DynamicPropertySource
 import org.springframework.test.web.reactive.server.WebTestClient
@@ -59,6 +62,9 @@ private const val ALLOWED_ORIGIN = "https://app.example"
         "$CORS.allowed-methods=GET,POST",
         "$CORS.allowed-headers=Authorization,Content-Type",
         "$CORS.allow-credentials=true",
+        // The blacklist admin endpoint, served here on the main port (no management port is set).
+        "app.config.blacklist.admin-enabled=true",
+        "management.endpoints.web.exposure.include=health,blacklist",
     ],
 )
 class GatewayApplicationSpec : BehaviorSpec() {
@@ -71,6 +77,15 @@ class GatewayApplicationSpec : BehaviorSpec() {
             .baseUrl("http://localhost:$port")
             .responseTimeout(Duration.ofSeconds(15))
             .build()
+
+    private suspend fun WebTestClient.RequestHeadersSpec<*>.statusAndBody(): Pair<HttpStatusCode, String> {
+        val result = exchange().returnResult(String::class.java)
+        return result.status to
+            result.responseBody
+                .collectList()
+                .awaitSingle()
+                .joinToString("")
+    }
 
     init {
         extensions(SpringExtension())
@@ -136,6 +151,66 @@ class GatewayApplicationSpec : BehaviorSpec() {
                 then("Spring Security lets it through as the login route, and the login limit stops it") {
                     first shouldBe HttpStatus.OK
                     encoded shouldBe HttpStatus.TOO_MANY_REQUESTS
+                }
+            }
+        }
+
+        given("the blacklist admin endpoint") {
+            // How Boot binds the endpoint's selectors is only visible through the real actuator
+            // mapping: the endpoint's unit spec calls its methods directly and passed while every
+            // HTTP lookup and delete missed the stored key (the type segment leaked into the value).
+            `when`("an IP is blacklisted and removed again through the actuator") {
+                val ip = "10.20.9.1"
+                val added =
+                    client()
+                        .post()
+                        .uri("/actuator/blacklist")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .bodyValue("""{"type":"IP","value":"$ip","reason":"probe"}""")
+                        .statusAndBody()
+                val checked = client().get().uri("/actuator/blacklist/IP/$ip").statusAndBody()
+                val blocked =
+                    client()
+                        .get()
+                        .uri("/v1/posts/ping")
+                        .header("X-Forwarded-For", ip)
+                        .statusAndBody()
+                val removed = client().delete().uri("/actuator/blacklist/IP/$ip").statusAndBody()
+                val passed =
+                    client()
+                        .get()
+                        .uri("/v1/posts/ping")
+                        .header("X-Forwarded-For", ip)
+                        .statusAndBody()
+                then("the lookup and the delete address the stored entry, and the filter follows both") {
+                    added.second shouldContain "\"added\":true"
+                    checked.second shouldContain "\"blacklisted\":true"
+                    checked.second shouldContain "\"value\":\"$ip\""
+                    blocked.first shouldBe HttpStatus.FORBIDDEN
+                    blocked.second shouldContain "BLACKLISTED"
+                    removed.second shouldContain "\"removed\":true"
+                    passed.first shouldBe HttpStatus.OK
+                    passed.second shouldBe "pong"
+                }
+            }
+
+            `when`("a value containing '/' is added, read back and deleted") {
+                val added =
+                    client()
+                        .post()
+                        .uri("/actuator/blacklist")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .bodyValue("""{"type":"API_KEY","value":"ab/cd","reason":"leaked"}""")
+                        .statusAndBody()
+                val checked = client().get().uri("/actuator/blacklist/API_KEY/ab/cd").statusAndBody()
+                val removed = client().delete().uri("/actuator/blacklist/API_KEY/ab/cd").statusAndBody()
+                val after = client().get().uri("/actuator/blacklist/API_KEY/ab/cd").statusAndBody()
+                then("every segment after the type is part of the value") {
+                    added.second shouldContain "\"added\":true"
+                    checked.second shouldContain "\"blacklisted\":true"
+                    checked.second shouldContain "\"value\":\"ab/cd\""
+                    removed.second shouldContain "\"removed\":true"
+                    after.second shouldContain "\"blacklisted\":false"
                 }
             }
         }
@@ -247,6 +322,7 @@ class GatewayApplicationSpec : BehaviorSpec() {
                         response.sendString(Mono.just(request.requestHeaders().get("X-User-ID") ?: "none"))
                     }
                     routes.post("/v1/auth/login") { _, response -> response.sendString(Mono.just("logged-in")) }
+                    routes.get("/v1/posts/ping") { _, response -> response.sendString(Mono.just("pong")) }
                     routes.get("/v1/posts/slow") { _, response ->
                         response.sendString(
                             Mono

@@ -39,6 +39,26 @@ class AppConfigValidatorSpec :
             }
         }
 
+        given("the blacklist admin listing limit") {
+            `when`("it is outside 1..MAX_LIST_LIMIT") {
+                fun withLimit(limit: Int) = AppConfig(blacklist = AppConfig.Blacklist(adminListLimit = limit))
+                then("startup fails — the listing would clamp it and report a wrong truncated flag") {
+                    listOf(0, -1, 501).forEach { limit ->
+                        shouldThrow<IllegalStateException> { validator(withLimit(limit)).validate() }
+                            .message shouldContain "admin-list-limit=$limit"
+                    }
+                }
+            }
+
+            `when`("it is at either bound") {
+                then("validation passes") {
+                    listOf(1, 500).forEach { limit ->
+                        validator(AppConfig(blacklist = AppConfig.Blacklist(adminListLimit = limit))).validate()
+                    }
+                }
+            }
+        }
+
         given("prod profile invariants") {
             `when`("gateway-shared-secret is blank in prod") {
                 val cfg =

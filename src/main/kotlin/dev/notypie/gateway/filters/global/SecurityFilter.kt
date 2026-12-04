@@ -2,6 +2,7 @@ package dev.notypie.gateway.filters.global
 
 import dev.notypie.gateway.configurations.AppConfig
 import dev.notypie.gateway.configurations.RedisFailureMode
+import dev.notypie.gateway.metrics.SecurityMetrics
 import dev.notypie.gateway.service.BlacklistService
 import dev.notypie.gateway.service.RateLimitConfig
 import dev.notypie.gateway.service.RateLimitResult
@@ -11,7 +12,7 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.reactor.awaitSingleOrNull
 import kotlinx.coroutines.reactor.mono
 import kotlinx.coroutines.withTimeout
@@ -38,6 +39,7 @@ class SecurityFilter(
     private val appConfig: AppConfig,
     private val jsonMapper: JsonMapper,
     private val remoteAddressResolver: RemoteAddressResolver,
+    private val metrics: SecurityMetrics,
 ) : GlobalFilter,
     Ordered {
     private val logger = KotlinLogging.logger {}
@@ -75,23 +77,37 @@ class SecurityFilter(
 
             // Only the checks run under the deadline and the catch below. chain.filter stays outside
             // both: inside, a backend slower than timeoutMs was cancelled mid-response, and the
-            // failure handler then ran the rest of the chain a second time.
-            val decision =
+            // failure handler then ran the rest of the chain a second time. The timer sample is
+            // stopped once, after the try, and before chain.filter (so it measures the checks
+            // alone rather than the downstream round trip). SecurityMetrics swallows its own
+            // failures, so no metrics call here can fail the request or replace the decision.
+            val sample = metrics.startCheckTimer()
+            val (decision, outcome) =
                 try {
-                    withTimeout(config.timeoutMs) {
-                        evaluate(clientIp = clientIp, userId = userId, endpoint = endpoint, apiKey = apiKey)
-                    }
+                    val decided =
+                        withTimeout(config.timeoutMs) {
+                            evaluate(clientIp = clientIp, userId = userId, endpoint = endpoint, apiKey = apiKey)
+                        }
+                    decided to
+                        when (decided) {
+                            is Decision.Allow -> "allowed"
+                            is Decision.Block -> "blocked"
+                        }
                 } catch (e: TimeoutCancellationException) {
-                    handleSecurityCheckFailure(clientIp, "timeout", e)
+                    handleSecurityCheckFailure(clientIp = clientIp, kind = "timeout", cause = e) to "timeout"
                 } catch (e: CancellationException) {
-                    // Cancelled exchange (client gone): ensureActive rethrows, it is not a check
-                    // failure. A CancellationException raised as an error by a library while the
-                    // exchange is still live is an ordinary failure and follows redisFailureMode.
-                    currentCoroutineContext().ensureActive()
-                    handleSecurityCheckFailure(clientIp, "exception", e)
+                    // Cancelled exchange (client gone): rethrow, it is not a check failure. A
+                    // CancellationException raised as an error by a library while the exchange is
+                    // still live is an ordinary failure and follows redisFailureMode.
+                    if (!currentCoroutineContext().isActive) {
+                        metrics.stopCheckTimer(sample, "cancelled")
+                        throw e
+                    }
+                    handleSecurityCheckFailure(clientIp = clientIp, kind = "exception", cause = e) to "exception"
                 } catch (e: Exception) {
-                    handleSecurityCheckFailure(clientIp, "exception", e)
+                    handleSecurityCheckFailure(clientIp = clientIp, kind = "exception", cause = e) to "exception"
                 }
+            metrics.stopCheckTimer(sample, outcome)
 
             when (decision) {
                 is Decision.Block -> {
@@ -127,7 +143,9 @@ class SecurityFilter(
             val isBlacklisted =
                 async {
                     if (config.enableBlacklist) {
-                        blacklistService.isAnyBlacklisted(ip = clientIp, userId = userId)
+                        // apiKey is the allowlist-validated value, so a blacklisted key is
+                        // enforced here rather than only being storable via the admin endpoint.
+                        blacklistService.isAnyBlacklisted(ip = clientIp, userId = userId, apiKey = apiKey)
                     } else {
                         false
                     }
@@ -216,20 +234,22 @@ class SecurityFilter(
      *
      * Only the checks reach this handler; a failure of the downstream call propagates as is.
      */
-    private fun handleSecurityCheckFailure(clientIp: String, kind: String, cause: Throwable): Decision =
-        when (appConfig.security.redisFailureMode) {
+    private fun handleSecurityCheckFailure(clientIp: String, kind: String, cause: Throwable): Decision {
+        val mode = appConfig.security.redisFailureMode
+        return when (mode) {
             RedisFailureMode.FAIL_OPEN, RedisFailureMode.HYBRID_IN_MEMORY -> {
-                logger.error(cause) {
-                    "Security check $kind — allowing request (mode=${appConfig.security.redisFailureMode}): IP: $clientIp"
-                }
+                metrics.recordCheckFailure(kind = kind, mode = mode, allowed = true)
+                logger.error(cause) { "Security check $kind — allowing request (mode=$mode): IP: $clientIp" }
                 Decision.Allow(rateLimit = null)
             }
 
             RedisFailureMode.FAIL_CLOSED -> {
+                metrics.recordCheckFailure(kind = kind, mode = mode, allowed = false)
                 logger.error(cause) { "Security check $kind — denying request (mode=FAIL_CLOSED): IP: $clientIp" }
                 Decision.Block("RATE_LIMITED")
             }
         }
+    }
 
     private suspend fun blockRequest(
         exchange: ServerWebExchange,
@@ -237,6 +257,7 @@ class SecurityFilter(
         clientIp: String,
         userId: String?,
     ) {
+        metrics.recordBlock(reason)
         val requestId = exchange.request.headers.getFirst("X-Request-ID") ?: "-"
         val path =
             exchange.request.path
