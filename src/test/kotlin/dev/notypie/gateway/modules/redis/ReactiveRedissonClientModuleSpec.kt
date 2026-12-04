@@ -13,14 +13,18 @@ import io.mockk.mockk
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withTimeout
 import org.redisson.api.RAtomicLongReactive
+import org.redisson.api.RBucketReactive
 import org.redisson.api.RKeysReactive
 import org.redisson.api.RScript
 import org.redisson.api.RScriptReactive
 import org.redisson.api.RedissonReactiveClient
 import org.redisson.api.options.KeysScanOptions
+import org.redisson.client.RedisException
 import org.redisson.client.codec.Codec
 import reactor.core.publisher.Flux
 import reactor.core.publisher.Mono
+import tools.jackson.databind.json.JsonMapper
+import java.time.Duration
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.cancellation.CancellationException
 
@@ -30,6 +34,98 @@ import kotlin.coroutines.cancellation.CancellationException
  */
 class ReactiveRedissonClientModuleSpec :
     BehaviorSpec({
+
+        given("delete, setIfAbsent and get against a failing Redis") {
+            val bucket = mockk<RBucketReactive<String>>()
+            every { bucket.get() } returns Mono.error(IllegalStateException("redis down"))
+            every { bucket.delete() } returns Mono.error(IllegalStateException("redis down"))
+            every { bucket.setIfAbsent(any(), any<Duration>()) } returns Mono.error(IllegalStateException("redis down"))
+            val client = mockk<RedissonReactiveClient>()
+            every { client.getBucket<String>(any<String>()) } returns bucket
+            val registry = SimpleMeterRegistry()
+            val module = ReactiveRedissonClientModule(client, meterRegistry = registry)
+
+            `when`("each is called") {
+                val deleteError = shouldThrow<IllegalStateException> { module.delete("blacklist:ip:1.2.3.4") }
+                val setError = shouldThrow<IllegalStateException> { module.setIfAbsent("k", "v", 60) }
+                val getError = shouldThrow<IllegalStateException> { module.get("k") }
+                then("the failure is thrown, not reported as 'no such key', and counted") {
+                    getError.message shouldBe "redis down"
+                    registry
+                        .counter(
+                            "gateway.redis.operation.failures",
+                            "operation",
+                            "get",
+                            "failureMode",
+                            "FAIL_OPEN",
+                        ).count() shouldBe
+                        1.0
+                    deleteError.message shouldBe "redis down"
+                    setError.message shouldBe "redis down"
+                    registry
+                        .counter(
+                            "gateway.redis.operation.failures",
+                            "operation",
+                            "delete",
+                            "failureMode",
+                            "FAIL_OPEN",
+                        ).count() shouldBe
+                        1.0
+                    registry
+                        .counter(
+                            "gateway.redis.operation.failures",
+                            "operation",
+                            "setIfAbsent",
+                            "failureMode",
+                            "FAIL_OPEN",
+                        ).count() shouldBe
+                        1.0
+                }
+            }
+        }
+
+        given("get on a value the codec cannot decode, or one that is not a string") {
+            // What JsonJackson3Codec throws for a value set by hand with `redis-cli SET k manual`.
+            val decodeError = runCatching { JsonMapper().readValue("manual", Any::class.java) }.exceptionOrNull()
+            val raw = mockk<RBucketReactive<Any>>()
+            every { raw.get() } returns Mono.error(checkNotNull(decodeError))
+            val wrapped = mockk<RBucketReactive<Any>>()
+            every { wrapped.get() } returns Mono.error(RedisException("decode failed", decodeError))
+            val number = mockk<RBucketReactive<Any>>()
+            every { number.get() } returns Mono.just(1)
+            val client = mockk<RedissonReactiveClient>()
+            every { client.getBucket<Any>("raw") } returns raw
+            every { client.getBucket<Any>("wrapped") } returns wrapped
+            every { client.getBucket<Any>("number") } returns number
+            val registry = SimpleMeterRegistry()
+            val module = ReactiveRedissonClientModule(client, meterRegistry = registry)
+
+            `when`("each is read") {
+                val results = listOf(module.get("raw"), module.get("wrapped"), module.get("number"))
+                then("an undecodable value reads as no reason, not as an outage, and a number as its text") {
+                    results shouldBe listOf(null, null, "1")
+                    registry.find("gateway.redis.operation.failures").counter() shouldBe null
+                }
+            }
+        }
+
+        given("setIfAbsent against a working Redis") {
+            val bucket = mockk<RBucketReactive<String>>()
+            every { bucket.setIfAbsent("v", Duration.ofSeconds(60)) } returns Mono.just(false)
+            every { bucket.setIfAbsent("v") } returns Mono.just(true)
+            val client = mockk<RedissonReactiveClient>()
+            every { client.getBucket<String>(any<String>()) } returns bucket
+            val module = ReactiveRedissonClientModule(client, meterRegistry = SimpleMeterRegistry())
+
+            `when`("it is called with and without a TTL") {
+                val withTtl = module.setIfAbsent("k", "v", 60)
+                val withoutTtl = module.setIfAbsent("k", "v", null)
+                then("the TTL reaches Redis as a Duration and the NX answer is returned as is") {
+                    withTtl shouldBe false
+                    withoutTtl shouldBe true
+                }
+            }
+        }
 
         given("scanKeys over a keyspace with more matches than the limit") {
             // Redisson 4.8.0's reactive getKeys ignores KeysScanOptions.limit, so the module itself

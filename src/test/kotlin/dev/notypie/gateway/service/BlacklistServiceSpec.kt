@@ -10,6 +10,46 @@ class BlacklistServiceSpec :
     BehaviorSpec({
 
         given("BlacklistService backed by InMemoryModule") {
+            `when`("an API key is blacklisted") {
+                val module = InMemoryModule()
+                val svc = BlacklistService(module)
+                svc.add(BlacklistType.API_KEY, "sk-live-plaintext", "leaked")
+                then("Redis holds its SHA-256 digest; lookups and listings still work from the key") {
+                    module.scanKeys("blacklist:api_key*", 10) shouldBe
+                        listOf("blacklist:api_key_sha256:${apiKeyDigest("sk-live-plaintext")}")
+                    apiKeyDigest("abc") shouldBe "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+                    svc.isBlacklisted(BlacklistType.API_KEY, "sk-live-plaintext") shouldBe true
+                    svc.list(BlacklistType.API_KEY, 10).single().value shouldBe
+                        "sha256:${apiKeyDigest("sk-live-plaintext")}"
+                    svc.find(BlacklistType.API_KEY, "sk-live-plaintext")?.reason shouldBe "leaked"
+                    svc.remove(BlacklistType.API_KEY, "sk-live-plaintext") shouldBe true
+                }
+            }
+
+            `when`("an API-key entry was written with the plaintext key before keys were hashed") {
+                val module = InMemoryModule()
+                // A plaintext key that happens to look like a digest must not be listed as one.
+                val legacyKey = "a".repeat(64)
+                module.set("blacklist:api_key:$legacyKey", "old", null)
+                val svc = BlacklistService(module)
+                then("it is neither listed nor matched, so the key is never printed") {
+                    svc.list(BlacklistType.API_KEY, 10) shouldBe emptyList()
+                    svc.isBlacklisted(BlacklistType.API_KEY, legacyKey) shouldBe false
+                }
+            }
+
+            `when`("addIfAbsent meets an existing entry") {
+                val svc = BlacklistService(InMemoryModule())
+                val first = svc.addIfAbsent(BlacklistType.USER, "mallory", "first")
+                val second = svc.addIfAbsent(BlacklistType.USER, "mallory", "second", ttlSeconds = 60)
+                then("the existing entry is kept, and find reports it; a missing value finds nothing") {
+                    first shouldBe true
+                    second shouldBe false
+                    svc.find(BlacklistType.USER, "mallory") shouldBe BlacklistService.Entry("mallory", "first", -1)
+                    svc.find(BlacklistType.USER, "nobody") shouldBe null
+                }
+            }
+
             `when`("an IP is added to the blacklist") {
                 val svc = BlacklistService(InMemoryModule())
                 svc.addIpToBlacklist("1.2.3.4")

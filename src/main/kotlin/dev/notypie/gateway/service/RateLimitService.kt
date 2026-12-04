@@ -34,7 +34,8 @@ class RateLimitService(
         maxRequests: Long = 1000,
         windowSeconds: Long = 60,
     ): RateLimitResult {
-        val key = "$API_KEY_RATE_LIMIT_KEY$apiKey"
+        // The digest, not the key: a failed increment logs its Redis key.
+        val key = "$API_KEY_RATE_LIMIT_KEY${apiKeyDigest(apiKey)}"
         return checkRateLimit(key, maxRequests, windowSeconds)
     }
 

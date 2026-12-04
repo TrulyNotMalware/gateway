@@ -9,6 +9,7 @@ import com.nimbusds.jose.jwk.RSAKey
 import com.nimbusds.jose.jwk.gen.RSAKeyGenerator
 import com.nimbusds.jwt.JWTClaimsSet
 import com.nimbusds.jwt.SignedJWT
+import dev.notypie.gateway.service.apiKeyDigest
 import io.kotest.core.spec.style.BehaviorSpec
 import io.kotest.extensions.spring.SpringExtension
 import io.kotest.matchers.shouldBe
@@ -208,9 +209,60 @@ class GatewayApplicationSpec : BehaviorSpec() {
                 then("every segment after the type is part of the value") {
                     added.second shouldContain "\"added\":true"
                     checked.second shouldContain "\"blacklisted\":true"
-                    checked.second shouldContain "\"value\":\"ab/cd\""
+                    checked.second shouldContain "\"value\":\"sha256:${apiKeyDigest("ab/cd")}\""
                     removed.second shouldContain "\"removed\":true"
                     after.second shouldContain "\"blacklisted\":false"
+                }
+            }
+
+            `when`("a key the path cannot carry is addressed with ?value=") {
+                // Leading '/', '//', an encoded '%', ';', '\\', '?' and '#': each refused or lost in the path.
+                val key = "/ab//c%d;e\\f?g#h+=="
+                val added =
+                    client()
+                        .post()
+                        .uri("/actuator/blacklist")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .bodyValue(mapOf("type" to "API_KEY", "value" to key))
+                        .statusAndBody()
+                val checked = client().get().uri("/actuator/blacklist/API_KEY?value={v}", key).statusAndBody()
+                val removed = client().delete().uri("/actuator/blacklist/API_KEY?value={v}", key).statusAndBody()
+                val after = client().get().uri("/actuator/blacklist/API_KEY?value={v}", key).statusAndBody()
+                then("the firewall lets the query through and the same entry is found and removed") {
+                    added.first shouldBe HttpStatus.OK
+                    checked.first shouldBe HttpStatus.OK
+                    checked.second shouldContain "\"blacklisted\":true"
+                    checked.second shouldContain "\"value\":\"sha256:${apiKeyDigest(key)}\""
+                    removed.second shouldContain "\"removed\":true"
+                    after.second shouldContain "\"blacklisted\":false"
+                }
+            }
+
+            `when`("a request is rejected or repeats an existing entry") {
+                fun post(body: String) =
+                    client()
+                        .post()
+                        .uri("/actuator/blacklist")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .bodyValue(body)
+                val unknownType = post("""{"type":"HOST","value":"x"}""").statusAndBody()
+                val first = post("""{"type":"USER","value":"dup","ttlSeconds":60}""").statusAndBody()
+                val duplicate = post("""{"type":"USER","value":"dup"}""").statusAndBody()
+                val replaced = post("""{"type":"USER","value":"dup","replace":true}""").statusAndBody()
+                val unknownList = client().get().uri("/actuator/blacklist/HOST").statusAndBody()
+                // '+' is legal in a query, so the client sends it raw and the server decodes it to a space.
+                val rawPlus = client().get().uri("/actuator/blacklist/API_KEY?value=ab+cd==").statusAndBody()
+                client().delete().uri("/actuator/blacklist/USER/dup").statusAndBody()
+                then("the status says so: 400 for a bad request, 409 for a duplicate, 200 for a replace") {
+                    unknownType.first shouldBe HttpStatus.BAD_REQUEST
+                    first.first shouldBe HttpStatus.OK
+                    duplicate.first shouldBe HttpStatus.CONFLICT
+                    duplicate.second shouldContain "\"existing\""
+                    replaced.first shouldBe HttpStatus.OK
+                    replaced.second shouldContain "\"replaced\":true"
+                    unknownList.first shouldBe HttpStatus.BAD_REQUEST
+                    rawPlus.first shouldBe HttpStatus.BAD_REQUEST
+                    rawPlus.second shouldContain "%2B"
                 }
             }
         }

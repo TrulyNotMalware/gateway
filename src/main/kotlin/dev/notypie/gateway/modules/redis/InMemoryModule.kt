@@ -48,13 +48,11 @@ class InMemoryModule :
 
     private fun cleanupExpiredEntries() {
         val now = System.currentTimeMillis()
-        val expiredEntries =
-            cache.filterValues { entry ->
-                entry.expiresAtMillis?.let { it <= now } ?: false
-            }
-        expiredEntries.keys.forEach { key ->
-            cache.remove(key)
-        }
+        cache.entries
+            .filter { (_, entry) -> entry.expiresAtMillis?.let { it <= now } ?: false }
+            // Only the expired entry itself: a key rewritten since the filter (setIfAbsent after
+            // expiry) must survive.
+            .forEach { (key, entry) -> cache.remove(key, entry) }
     }
 
     private val cache = ConcurrentHashMap<String, CacheEntry>()
@@ -97,14 +95,28 @@ class InMemoryModule :
     }
 
     override suspend fun set(key: String, value: String, ttlSeconds: Long?): Boolean {
-        val now = System.currentTimeMillis()
-        val expiresAt =
-            ttlSeconds
-                ?.takeIf { it > 0 }
-                ?.let { now + TimeUnit.SECONDS.toMillis(it) }
-
-        cache[key] = CacheEntry(value, expiresAt)
+        cache[key] = CacheEntry(value, expiryFor(ttlSeconds))
         return true
+    }
+
+    private fun expiryFor(ttlSeconds: Long?): Long? =
+        ttlSeconds
+            ?.takeIf { it > 0 }
+            ?.let { System.currentTimeMillis() + TimeUnit.SECONDS.toMillis(it) }
+
+    override suspend fun setIfAbsent(key: String, value: String, ttlSeconds: Long?): Boolean {
+        val candidate = CacheEntry(value, expiryFor(ttlSeconds))
+        var stored = false
+        cache.compute(key) { _, old ->
+            // An expired entry is absent, as it would be in Redis.
+            if (old == null || old.isExpired) {
+                stored = true
+                candidate
+            } else {
+                old
+            }
+        }
+        return stored
     }
 
     override suspend fun get(key: String): String? = resolve(key)?.value

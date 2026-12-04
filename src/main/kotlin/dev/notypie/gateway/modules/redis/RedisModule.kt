@@ -3,10 +3,21 @@ package dev.notypie.gateway.modules.redis
 interface RedisModule {
     suspend fun set(key: String, value: String, ttlSeconds: Long? = null): Boolean
 
+    /** The value, or null when the key does not exist. A store failure is thrown. */
     suspend fun get(key: String): String?
 
     suspend fun exists(key: String): Boolean
 
+    /**
+     * Stores [value] only when [key] does not exist (Redis `SET NX`). True when stored, false when
+     * the key already exists. A store failure is thrown, never reported as either answer.
+     */
+    suspend fun setIfAbsent(key: String, value: String, ttlSeconds: Long? = null): Boolean
+
+    /**
+     * True when the key existed and was removed. A store failure is thrown: an outage reported as
+     * `false` reads as "there was no such entry".
+     */
     suspend fun delete(key: String): Boolean
 
     suspend fun increment(key: String, count: Long, ttlSeconds: Long = 60): Long
