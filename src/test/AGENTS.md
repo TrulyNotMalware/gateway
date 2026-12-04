@@ -12,7 +12,7 @@ testing — no Spring context, no Testcontainers, and no live Redis.
 
 | File | Covers |
 |------|--------|
-| `GatewayApplicationSpec.kt` | The only context-starting spec: the real WebFilter + GlobalFilter chain routing to a stub backend on a real socket (in-memory Redis mode) |
+| `GatewayApplicationSpec.kt` | The only context-starting spec: the real WebFilter + GlobalFilter chain routing to a stub backend on a real socket (in-memory Redis mode), plus the blacklist admin endpoint through the real actuator mapping |
 | `configurations/AppConfigValidatorSpec.kt` | Every fail-fast startup invariant, positive and negative |
 | `configurations/SecurityValidatorsSpec.kt` | `KidPresenceValidator`, `RequiredClaimsValidator`, `AccessTokenTypeValidator`, `audienceValidator` |
 | `filters/global/SecurityFilterSpec.kt` | Largest spec — blacklist/rate-limit decisions, timeout and failure-mode dispatch, block responses |

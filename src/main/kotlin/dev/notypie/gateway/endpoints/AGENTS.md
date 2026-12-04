@@ -39,9 +39,13 @@ Keep the default off. The management port has no authentication.
   reads use `@Selector`. A `@DeleteOperation` cannot take a body.
 - An unknown blacklist type returns a body listing the supported values rather than throwing —
   an operator typo should not read as a server fault.
-- The `{value}` selector uses `Match.ALL_REMAINING` and rejoins the segments with `/`. A base64
-  API key can legitimately contain a slash; with the default single-segment selector such an
-  entry could be created by POST but never read back or deleted.
+- `check` and `remove` take `/{type}/{value}` as **one** `Match.ALL_REMAINING` selector and split
+  it themselves (first segment = type, the rest rejoined with `/`). A base64 API key can contain a
+  slash, so the value needs a catch-all — but do not put it behind a separate `@Selector type`:
+  Boot 4.2 fills an `ALL_REMAINING` argument from the first *variable* segment of the pattern
+  (`PathPattern.extractPathWithinPattern`), so with `/{type}/{*value}` the value arrived as
+  `IP/127.0.0.1` and every HTTP lookup and delete missed the stored key while the unit spec, which
+  calls the methods directly, passed. `GatewayApplicationSpec` pins this through the real mapping.
 - **Everything caller-supplied is sanitised before it reaches the AUDIT log** (`forLog`: control
   characters replaced, length bounded). The log is line-oriented and parsed downstream, so a
   newline in a submitted value would otherwise forge whole audit records — and this port has no

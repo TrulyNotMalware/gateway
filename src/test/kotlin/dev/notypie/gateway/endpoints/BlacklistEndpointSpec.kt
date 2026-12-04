@@ -59,10 +59,22 @@ class BlacklistEndpointSpec :
 
             `when`("an unknown type is used") {
                 val svc = BlacklistService(InMemoryModule())
-                val result = endpointWith(svc).check(type = "banana", value = arrayOf("x")).awaitSingle()
+                val result = endpointWith(svc).check(path = arrayOf("banana", "x")).awaitSingle()
                 then("the supported types are reported back instead of a 500") {
                     result["error"] shouldBe "unknown blacklist type 'banana'"
                     result["supported"] shouldBe listOf("IP", "USER", "API_KEY")
+                }
+            }
+
+            `when`("a check or delete names a type but no value") {
+                val svc = BlacklistService(InMemoryModule())
+                svc.addIpToBlacklist("5.5.5.5")
+                val checked = endpointWith(svc).check(path = arrayOf("IP")).awaitSingle()
+                val removed = endpointWith(svc).remove(path = arrayOf("IP")).awaitSingle()
+                then("an error is returned and nothing is removed") {
+                    checked["error"] shouldBe "expected /{type}/{value}"
+                    removed["error"] shouldBe "expected /{type}/{value}"
+                    svc.isBlacklisted(BlacklistType.IP, "5.5.5.5") shouldBe true
                 }
             }
 
@@ -70,9 +82,9 @@ class BlacklistEndpointSpec :
                 val svc = BlacklistService(InMemoryModule())
                 val endpoint = endpointWith(svc)
                 svc.addIpToBlacklist("5.5.5.5")
-                val before = endpoint.check(type = "IP", value = arrayOf("5.5.5.5")).awaitSingle()
-                val removal = endpoint.remove(type = "IP", value = arrayOf("5.5.5.5")).awaitSingle()
-                val after = endpoint.check(type = "IP", value = arrayOf("5.5.5.5")).awaitSingle()
+                val before = endpoint.check(path = arrayOf("IP", "5.5.5.5")).awaitSingle()
+                val removal = endpoint.remove(path = arrayOf("IP", "5.5.5.5")).awaitSingle()
+                val after = endpoint.check(path = arrayOf("IP", "5.5.5.5")).awaitSingle()
                 then("the check reflects the state on both sides of the removal") {
                     before["blacklisted"] shouldBe true
                     removal["removed"] shouldBe true
@@ -102,8 +114,8 @@ class BlacklistEndpointSpec :
                 val svc = BlacklistService(InMemoryModule())
                 val endpoint = endpointWith(svc)
                 endpoint.add(type = "API_KEY", value = "ab/cd/ef", reason = "leaked", ttlSeconds = null).awaitSingle()
-                val checked = endpoint.check(type = "API_KEY", value = arrayOf("ab", "cd", "ef")).awaitSingle()
-                val removed = endpoint.remove(type = "API_KEY", value = arrayOf("ab", "cd", "ef")).awaitSingle()
+                val checked = endpoint.check(path = arrayOf("API_KEY", "ab", "cd", "ef")).awaitSingle()
+                val removed = endpoint.remove(path = arrayOf("API_KEY", "ab", "cd", "ef")).awaitSingle()
                 then("the remaining path segments are rejoined into the original value") {
                     checked["value"] shouldBe "ab/cd/ef"
                     checked["blacklisted"] shouldBe true

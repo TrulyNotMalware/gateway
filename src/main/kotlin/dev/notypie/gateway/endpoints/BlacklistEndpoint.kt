@@ -44,9 +44,12 @@ import reactor.core.publisher.Mono
  * DELETE /actuator/blacklist/{type}/{value}
  * ```
  *
- * `{value}` uses `Match.ALL_REMAINING` because a value may legitimately contain `/` — a base64
- * API key, for instance. With the default single-segment selector such an entry could be created
- * by POST but never read back or deleted.
+ * `check` and `remove` take `/{type}/{value}` as ONE `Match.ALL_REMAINING` selector and split
+ * it themselves. A value may legitimately contain `/` (a base64 API key), so the value needs a
+ * catch-all; and the catch-all cannot follow a separate `{type}` selector, because Boot 4.2 fills
+ * an `ALL_REMAINING` argument from the first variable segment of the pattern onwards
+ * (`PathPattern.extractPathWithinPattern`) — with `/{type}/{*value}` the value arrived as
+ * `IP/127.0.0.1`, so a lookup or delete never matched the stored key.
  */
 @Component
 @Endpoint(id = "blacklist")
@@ -74,12 +77,11 @@ class BlacklistEndpoint(
 
     @ReadOperation
     fun check(
-        @Selector type: String,
-        @Selector(match = Match.ALL_REMAINING) value: Array<String>,
+        @Selector(match = Match.ALL_REMAINING) path: Array<String>,
     ): Mono<Map<String, Any>> =
         mono {
-            val parsed = parseType(type) ?: return@mono errorFor(type)
-            val target = value.joinToString("/")
+            val (rawType, target) = splitTarget(path) ?: return@mono missingValue()
+            val parsed = parseType(rawType) ?: return@mono errorFor(rawType)
             mapOf(
                 "type" to parsed.name,
                 "value" to target,
@@ -120,12 +122,11 @@ class BlacklistEndpoint(
 
     @DeleteOperation
     fun remove(
-        @Selector type: String,
-        @Selector(match = Match.ALL_REMAINING) value: Array<String>,
+        @Selector(match = Match.ALL_REMAINING) path: Array<String>,
     ): Mono<Map<String, Any>> =
         mono {
-            val parsed = parseType(type) ?: return@mono errorFor(type)
-            val target = value.joinToString("/")
+            val (rawType, target) = splitTarget(path) ?: return@mono missingValue()
+            val parsed = parseType(rawType) ?: return@mono errorFor(rawType)
             val removed = blacklistService.remove(parsed, target)
             auditLogger.warn {
                 "decision=BLACKLIST_REMOVE type=${parsed.name} value=${forLog(target)} removed=$removed"
@@ -174,6 +175,12 @@ class BlacklistEndpoint(
         val cleaned = raw.map { if (it.isISOControl()) '_' else it }.joinToString("")
         return if (cleaned.length <= MAX_LOGGED_LENGTH) cleaned else cleaned.take(MAX_LOGGED_LENGTH) + "…(truncated)"
     }
+
+    /** `[type, v1, v2, ...]` → `type` and the value rejoined with `/`; null when no value is given. */
+    private fun splitTarget(path: Array<String>): Pair<String, String>? =
+        if (path.size < 2) null else path.first() to path.drop(1).joinToString("/")
+
+    private fun missingValue(): Map<String, Any> = mapOf("error" to "expected /{type}/{value}")
 
     private fun parseType(raw: String): BlacklistType? =
         BlacklistType.entries.firstOrNull {
