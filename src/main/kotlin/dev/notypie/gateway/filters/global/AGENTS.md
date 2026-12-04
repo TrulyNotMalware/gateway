@@ -55,9 +55,11 @@ rate-limit bucket that a single client could exhaust for everyone.
   cut off every backend response slower than `timeoutMs` (prod: 1000 ms, file uploads allow 300 s)
   and let the handler run the rest of the chain a second time. A `CancellationException` that is
   not the deadline (the client went away) is rethrown, never treated as a failed check.
-- The `gateway.security.check.duration` timer sample is started before the `try` and stopped
-  exactly once on every branch (allowed / blocked / timeout / cancelled / exception), before
-  `chain.filter`, so it measures the checks alone rather than the downstream round trip.
+- The `gateway.security.check.duration` timer sample is started before the `try` and stopped once
+  per request: after the `try` for allowed / blocked / timeout / exception (so a metrics failure
+  cannot be caught as a failed check and replace the decision), and inside the cancellation branch
+  just before the rethrow. Either way it stops before `chain.filter`, so it measures the checks
+  alone rather than the downstream round trip.
 - `RateLimitResult.tighter(a, b)` combines two results: **check `allowed` first**, then compare
   `remaining`. A denied result must win even when both have `remaining == 0`.
 - Login paths (`security.loginPaths`) get a dedicated tight IP-keyed limit (default 10/min) because
@@ -75,8 +77,6 @@ rate-limit bucket that a single client could exhaust for everyone.
   `decision=BLOCK reason=… ip=… userId=… path=… requestId=…`. Keep that shape; it is parsed downstream.
 - `blockRequest` also increments `gateway.security.blocks{reason}`. The tag value and the audit
   `reason=` field are the same string on purpose — keep them in sync (see `../../metrics/AGENTS.md`).
-- The check duration timer stops **before** the chain call, so `gateway.security.check.duration`
-  measures the check alone.
 - `X-API-Key` is still stripped at `-200`, but `TrustHeaderStripFilter` now captures the inbound
   value into the `CAPTURED_API_KEY_ATTR` exchange attribute first, and `SecurityFilter` reads it
   from there. The attribute is gateway-internal, so a client cannot set it; the header itself
@@ -86,7 +86,7 @@ rate-limit bucket that a single client could exhaust for everyone.
   With the list empty (the default) the dimension is inert.
 
 ### Testing Requirements
-`SecurityFilterSpec` (528 lines) plus specs for `RequestIdFilter`, `TrustHeaderStripFilter`,
+`SecurityFilterSpec` (the largest spec) plus specs for `RequestIdFilter`, `TrustHeaderStripFilter`,
 `SecurityHeadersFilter`, and `JwtUserIdInjectionFilter`. There is deliberately no
 `LoggingFilterSpec` — it has no branching behaviour. When adding a filter, add its spec and assert
 the order value explicitly.

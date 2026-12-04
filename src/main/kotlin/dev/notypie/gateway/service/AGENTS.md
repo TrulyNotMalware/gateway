@@ -42,13 +42,18 @@ them as a wire format:
 - The blacklist finally has a write path: `../endpoints/BlacklistEndpoint` calls `add`, `remove`
   and `list` on the management port. Before that, the `add*` methods had no caller anywhere in the
   application and entries could only be created by writing Redis keys by hand.
-- `list` is SCAN-backed via `RedisModule.scanKeys` and bounded by `MAX_LIST_LIMIT` (500).
+- `listing` (and `list`) is SCAN-backed via `RedisModule.scanKeys` and returns at most
+  `MAX_LIST_LIMIT` (500) entries; it asks for one extra key so `truncated` means "more exist".
   **Never call it from the request path** — it walks the keyspace.
 - `isAnyBlacklisted(ip, userId, apiKey)` covers all three types. The `apiKey` argument **must**
   already be allowlist-validated by the caller — `SecurityFilter` passes the value it filtered
   through `security.allowedApiKeys`, never the raw header, so an arbitrary client string cannot
   drive Redis lookups. An earlier revision omitted this dimension entirely, which let the admin
   endpoint store `API_KEY` entries that were silently never enforced.
+- An `API_KEY` entry only affects clients that **choose to send** the key: the key grants nothing
+  (it is stripped before backends and can only tighten the rate limit), so a blacklisted holder
+  passes by omitting the header. It is not a revocation mechanism, and while
+  `security.allowedApiKeys` is empty (the default) API_KEY entries are never consulted.
 
 ### Testing Requirements
 `BlacklistServiceSpec` and `RateLimitServiceSpec` construct the real service over a fresh

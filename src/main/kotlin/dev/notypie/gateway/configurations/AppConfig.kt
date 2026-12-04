@@ -129,7 +129,8 @@ data class AppConfig(
         // management.endpoints.web.exposure.include.
         // Env: APP_CONFIG_BLACKLIST_ADMIN_ENABLED.
         val adminEnabled: Boolean = false,
-        // Cap on entries returned per type by the admin listing (SCAN-bounded).
+        // Cap on entries returned per type by the admin listing; must be within
+        // 1..BlacklistService.MAX_LIST_LIMIT (checked at startup by AppConfigValidator).
         val adminListLimit: Int = 100,
     )
 

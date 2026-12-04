@@ -15,8 +15,9 @@ interface RedisModule {
 
     /**
      * Admin-only key lookup, backed by SCAN (never KEYS) so it does not block the server on a
-     * large keyspace. Bounded by [limit]; ordering is unspecified and the result may be a
-     * partial view of a keyspace that is changing underneath the scan.
+     * large keyspace. Returns at most [limit] distinct keys; [limit] bounds the result, not the
+     * SCAN work when matches are sparse. Ordering is unspecified and the result may be a partial
+     * view of a keyspace that is changing underneath the scan.
      *
      * Only the blacklist admin endpoint uses this — the request path must never scan.
      */

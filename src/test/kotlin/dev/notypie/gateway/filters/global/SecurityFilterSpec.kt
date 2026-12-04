@@ -1029,6 +1029,50 @@ class SecurityFilterSpec :
                         .find(SecurityMetrics.CHECK_DURATION)
                         .timers()
                         .sumOf { it.count() } shouldBe 1L
+                    registry
+                        .find(SecurityMetrics.CHECK_DURATION)
+                        .tag("outcome", "blocked")
+                        .timer()
+                        ?.count() shouldBe 1L
+                }
+            }
+
+            `when`("the check itself fails under FAIL_CLOSED") {
+                val failingRegistry = SimpleMeterRegistry()
+                val failing =
+                    object : RedisModule by InMemoryModule() {
+                        override suspend fun exists(key: String): Boolean = error("redis down")
+                    }
+                val ex =
+                    MockServerWebExchange.from(
+                        MockServerHttpRequest
+                            .get("/v1/posts")
+                            .remoteAddress(InetSocketAddress("11.11.11.12", 0)),
+                    )
+                SecurityFilter(
+                    BlacklistService(failing),
+                    RateLimitService(InMemoryModule()),
+                    cfg.copy(security = cfg.security.copy(redisFailureMode = RedisFailureMode.FAIL_CLOSED)),
+                    jsonMapper,
+                    resolver,
+                    SecurityMetrics(failingRegistry),
+                ).filter(ex, GatewayFilterChain { Mono.empty() }).awaitSingleOrNull()
+
+                then("the failure is counted with its kind, stance and outcome, and timed once as an exception") {
+                    failingRegistry
+                        .counter(
+                            SecurityMetrics.CHECK_FAILURES,
+                            "kind",
+                            "exception",
+                            "failureMode",
+                            "FAIL_CLOSED",
+                            "outcome",
+                            "denied",
+                        ).count() shouldBe 1.0
+                    failingRegistry
+                        .find(SecurityMetrics.CHECK_DURATION)
+                        .timers()
+                        .associate { it.id.getTag("outcome") to it.count() } shouldBe mapOf("exception" to 1L)
                 }
             }
         }

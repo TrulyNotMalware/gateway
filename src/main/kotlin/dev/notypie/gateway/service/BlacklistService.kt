@@ -17,7 +17,7 @@ class BlacklistService(
         private const val USER_BLACKLIST_KEY = "${BLACKLIST_KEY_PREFIX}user:"
         private const val API_KEY_BLACKLIST_KEY = "${BLACKLIST_KEY_PREFIX}api_key:"
 
-        /** Hard ceiling on an admin listing so one call cannot walk an unbounded keyspace. */
+        /** Hard ceiling on the entries one admin listing returns (and reads value + TTL for). */
         const val MAX_LIST_LIMIT = 500
     }
 
@@ -54,22 +54,29 @@ class BlacklistService(
     /** @return true when an entry existed and was removed. */
     suspend fun remove(type: BlacklistType, value: String): Boolean = redisModule.delete(keyOf(type, value))
 
+    /** The entries of [listing], for callers that do not need the truncation flag. */
+    suspend fun list(type: BlacklistType, limit: Int): List<Entry> = listing(type, limit).entries
+
     /**
-     * Admin listing. SCAN-backed and bounded — never call this from the request path.
-     * Returns the bare values with the key prefix stripped.
+     * Admin listing. SCAN-backed and capped at [limit] (clamped to `1..MAX_LIST_LIMIT`) — never
+     * call this from the request path. Returns the bare values with the key prefix stripped.
+     *
+     * One extra key is requested so `truncated` means "more entries exist": comparing the size with
+     * the limit called an exact fit truncated, and comparing it with an unclamped limit missed a cut.
      */
-    suspend fun list(type: BlacklistType, limit: Int): List<Entry> {
+    suspend fun listing(type: BlacklistType, limit: Int): Listing {
         val prefix = prefixOf(type)
-        return redisModule
-            .scanKeys("$prefix*", limit.coerceIn(1, MAX_LIST_LIMIT))
-            .map { key ->
-                val value = key.removePrefix(prefix)
+        val effectiveLimit = limit.coerceIn(1, MAX_LIST_LIMIT)
+        val keys = redisModule.scanKeys("$prefix*", effectiveLimit + 1)
+        val entries =
+            keys.take(effectiveLimit).map { key ->
                 Entry(
-                    value = value,
+                    value = key.removePrefix(prefix),
                     reason = redisModule.get(key),
                     ttlSeconds = redisModule.remainingTtl(key),
                 )
             }
+        return Listing(entries = entries, truncated = keys.size > effectiveLimit)
     }
 
     suspend fun isBlacklisted(type: BlacklistType, value: String): Boolean = redisModule.exists(keyOf(type, value))
@@ -101,6 +108,11 @@ class BlacklistService(
         val value: String,
         val reason: String?,
         val ttlSeconds: Long,
+    )
+
+    data class Listing(
+        val entries: List<Entry>,
+        val truncated: Boolean,
     )
 }
 

@@ -78,20 +78,19 @@ class SecurityFilter(
             // Only the checks run under the deadline and the catch below. chain.filter stays outside
             // both: inside, a backend slower than timeoutMs was cancelled mid-response, and the
             // failure handler then ran the rest of the chain a second time. The timer sample is
-            // stopped exactly once on every path, before chain.filter, so it measures the checks
-            // alone rather than the downstream round trip.
+            // stopped once, after the try (so a metrics failure cannot be mistaken for a failed
+            // check and replace the decision) and before chain.filter (so it measures the checks
+            // alone rather than the downstream round trip).
             val sample = metrics.startCheckTimer()
-            val decision =
+            val (decision, outcome) =
                 try {
                     val decided =
                         withTimeout(config.timeoutMs) {
                             evaluate(clientIp = clientIp, userId = userId, endpoint = endpoint, apiKey = apiKey)
                         }
-                    metrics.stopCheckTimer(sample, if (decided is Decision.Allow) "allowed" else "blocked")
-                    decided
+                    decided to if (decided is Decision.Allow) "allowed" else "blocked"
                 } catch (e: TimeoutCancellationException) {
-                    metrics.stopCheckTimer(sample, "timeout")
-                    handleSecurityCheckFailure(clientIp, "timeout", e)
+                    handleSecurityCheckFailure(clientIp, "timeout", e) to "timeout"
                 } catch (e: CancellationException) {
                     // Cancelled exchange (client gone): rethrow, it is not a check failure. A
                     // CancellationException raised as an error by a library while the exchange is
@@ -100,12 +99,11 @@ class SecurityFilter(
                         metrics.stopCheckTimer(sample, "cancelled")
                         throw e
                     }
-                    metrics.stopCheckTimer(sample, "exception")
-                    handleSecurityCheckFailure(clientIp, "exception", e)
+                    handleSecurityCheckFailure(clientIp, "exception", e) to "exception"
                 } catch (e: Exception) {
-                    metrics.stopCheckTimer(sample, "exception")
-                    handleSecurityCheckFailure(clientIp, "exception", e)
+                    handleSecurityCheckFailure(clientIp, "exception", e) to "exception"
                 }
+            metrics.stopCheckTimer(sample, outcome)
 
             when (decision) {
                 is Decision.Block -> {

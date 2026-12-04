@@ -23,7 +23,7 @@ cluster-wide counters have stopped working and every pod is now throttling on it
 
 | Meter | Tags | Answers |
 |-------|------|---------|
-| `gateway.security.blocks` | `reason` | how much traffic is being refused, and why |
+| `gateway.security.blocks` | `reason` | how much traffic is being refused, and why (under `FAIL_CLOSED` a failed check also counts as `RATE_LIMITED`) |
 | `gateway.security.check.failures` | `kind`, `failureMode`, `outcome` | is Redis degrading, and what is the configured stance doing about it |
 | `gateway.security.check.duration` | `outcome` | is `security.timeout-ms` anywhere near the real latency distribution |
 

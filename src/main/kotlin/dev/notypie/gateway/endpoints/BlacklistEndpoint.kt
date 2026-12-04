@@ -5,6 +5,8 @@ import dev.notypie.gateway.service.BlacklistService
 import dev.notypie.gateway.service.BlacklistType
 import io.github.oshai.kotlinlogging.KotlinLogging
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.reactor.mono
 import org.springframework.boot.actuate.endpoint.annotation.DeleteOperation
 import org.springframework.boot.actuate.endpoint.annotation.Endpoint
@@ -15,6 +17,7 @@ import org.springframework.boot.actuate.endpoint.annotation.WriteOperation
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
 import org.springframework.stereotype.Component
 import reactor.core.publisher.Mono
+import java.net.InetAddress
 
 /**
  * Read/write access to the blacklist, served on the **management port** (8081).
@@ -80,8 +83,9 @@ class BlacklistEndpoint(
         @Selector(match = Match.ALL_REMAINING) path: Array<String>,
     ): Mono<Map<String, Any>> =
         mono {
-            val (rawType, target) = splitTarget(path) ?: return@mono missingValue()
+            val (rawType, raw) = splitTarget(path) ?: return@mono missingValue()
             val parsed = parseType(rawType) ?: return@mono errorFor(rawType)
+            val target = normalize(parsed, raw) ?: return@mono notAnIp(raw)
             mapOf(
                 "type" to parsed.name,
                 "value" to target,
@@ -91,7 +95,12 @@ class BlacklistEndpoint(
 
     /**
      * `ttlSeconds` null means no expiry — an entry that has to be removed by hand. Prefer a TTL
-     * for anything automated so a false positive ages out on its own.
+     * for anything automated so a false positive ages out on its own. Anything else must be within
+     * `1..MAX_TTL_SECONDS`: Redis refuses a non-positive TTL while the in-memory store turned it
+     * into a permanent entry, and a huge one overflowed the in-memory expiry into the past.
+     *
+     * An IP is stored in the form `SecurityFilter` compares against (`InetAddress.hostAddress`), so
+     * `2001:db8::1` and `2001:db8:0:0:0:0:0:1` are the same entry.
      */
     @WriteOperation
     fun add(
@@ -108,16 +117,27 @@ class BlacklistEndpoint(
             if (value.length > MAX_VALUE_LENGTH) {
                 return@mono mapOf("error" to "value exceeds $MAX_VALUE_LENGTH characters")
             }
+            if (!isAddressable(value)) {
+                return@mono mapOf(
+                    "error" to
+                        "value must not contain an empty path segment ('//', or a leading or trailing '/') " +
+                        "or any of ; % ? # — it could be stored but never checked or deleted over HTTP",
+                )
+            }
+            val target = normalize(parsed, value) ?: return@mono notAnIp(value)
             if ((reason?.length ?: 0) > MAX_REASON_LENGTH) {
                 return@mono mapOf("error" to "reason exceeds $MAX_REASON_LENGTH characters")
             }
+            if (ttlSeconds != null && ttlSeconds !in 1..MAX_TTL_SECONDS) {
+                return@mono mapOf("error" to "ttlSeconds must be null (no expiry) or within 1..$MAX_TTL_SECONDS")
+            }
             val stored = reason?.takeIf { it.isNotBlank() } ?: "manual"
-            val ok = blacklistService.add(parsed, value, stored, ttlSeconds)
+            val ok = blacklistService.add(parsed, target, stored, ttlSeconds)
             auditLogger.warn {
-                "decision=BLACKLIST_ADD type=${parsed.name} value=${forLog(value)} " +
+                "decision=BLACKLIST_ADD type=${parsed.name} value=${forLog(target)} " +
                     "reason=${forLog(stored)} ttlSeconds=$ttlSeconds ok=$ok"
             }
-            mapOf("type" to parsed.name, "value" to value, "reason" to stored, "added" to ok)
+            mapOf("type" to parsed.name, "value" to target, "reason" to stored, "added" to ok)
         }
 
     @DeleteOperation
@@ -125,8 +145,9 @@ class BlacklistEndpoint(
         @Selector(match = Match.ALL_REMAINING) path: Array<String>,
     ): Mono<Map<String, Any>> =
         mono {
-            val (rawType, target) = splitTarget(path) ?: return@mono missingValue()
+            val (rawType, raw) = splitTarget(path) ?: return@mono missingValue()
             val parsed = parseType(rawType) ?: return@mono errorFor(rawType)
+            val target = normalize(parsed, raw) ?: return@mono notAnIp(raw)
             val removed = blacklistService.remove(parsed, target)
             auditLogger.warn {
                 "decision=BLACKLIST_REMOVE type=${parsed.name} value=${forLog(target)} removed=$removed"
@@ -140,41 +161,58 @@ class BlacklistEndpoint(
      * explicitly — an operator reading `count: 0` would otherwise conclude nothing is blocked
      * when the truth is that we cannot tell.
      */
-    private suspend fun listingFor(type: BlacklistType): Map<String, Any> {
-        val limit = appConfig.blacklist.adminListLimit
-        return try {
-            val entries = blacklistService.list(type, limit)
+    private suspend fun listingFor(type: BlacklistType): Map<String, Any> =
+        try {
+            val listing = blacklistService.listing(type, appConfig.blacklist.adminListLimit)
             mapOf(
-                "count" to entries.size,
-                // A listing that hit the cap is a partial view; say so rather than letting the
+                "count" to listing.entries.size,
+                // A listing cut at the cap is a partial view; say so rather than letting the
                 // caller read `count` as a total.
-                "truncated" to (entries.size >= limit),
-                "entries" to entries,
+                "truncated" to listing.truncated,
+                "entries" to listing.entries,
             )
         } catch (e: CancellationException) {
-            throw e
+            // A cancelled request rethrows; a CancellationException raised as an error while the
+            // request is still live is a failed scan like any other (the policy SecurityFilter and
+            // the Redis module follow).
+            currentCoroutineContext().ensureActive()
+            listingFailure(type, e)
         } catch (e: Exception) {
-            auditLogger.warn {
-                "decision=BLACKLIST_LIST_FAILED type=${type.name} error=${forLog(
-                    e.message ?: "unknown",
-                )}"
-            }
-            mapOf(
-                "error" to "listing unavailable — the blacklist store could not be scanned",
-                "detail" to forLog(e.message ?: e::class.java.simpleName),
-            )
+            listingFailure(type, e)
         }
+
+    private fun listingFailure(type: BlacklistType, e: Exception): Map<String, Any> {
+        auditLogger.warn { "decision=BLACKLIST_LIST_FAILED type=${type.name} error=${forLog(e.message ?: "unknown")}" }
+        return mapOf(
+            "error" to "listing unavailable — the blacklist store could not be scanned",
+            "detail" to forLog(e.message ?: e::class.java.simpleName),
+        )
     }
 
     /**
-     * Caller-supplied text reaches the AUDIT log, which is line-oriented and parsed downstream.
-     * A value containing a newline could forge whole audit records, and the management port has
-     * no caller authentication — "the caller is trusted" is not an argument available here.
+     * Whether `GET`/`DELETE /{type}/{value}` can address [value] again. Boot drops empty path
+     * segments, strips `;` parameters and percent-decodes each segment, and `?`/`#` end the path, so
+     * such a value could be POSTed but never read back or deleted.
      */
-    private fun forLog(raw: String): String {
-        val cleaned = raw.map { if (it.isISOControl()) '_' else it }.joinToString("")
-        return if (cleaned.length <= MAX_LOGGED_LENGTH) cleaned else cleaned.take(MAX_LOGGED_LENGTH) + "…(truncated)"
-    }
+    private fun isAddressable(value: String): Boolean =
+        value.split('/').none { it.isEmpty() } && value.none { it in UNADDRESSABLE_CHARS }
+
+    /** IP entries in `hostAddress` form; null when an IP-typed value is not an IP literal (no DNS lookup). */
+    private fun normalize(type: BlacklistType, value: String): String? =
+        if (type != BlacklistType.IP) {
+            value
+        } else {
+            try {
+                InetAddress.ofLiteral(value).hostAddress
+            } catch (e: IllegalArgumentException) {
+                null
+            }
+        }
+
+    private fun notAnIp(raw: String): Map<String, Any> =
+        mapOf(
+            "error" to "'${forLog(raw)}' is not an IP address literal",
+        )
 
     /** `[type, v1, v2, ...]` → `type` and the value rejoined with `/`; null when no value is given. */
     private fun splitTarget(path: Array<String>): Pair<String, String>? =
@@ -197,5 +235,34 @@ class BlacklistEndpoint(
         const val MAX_VALUE_LENGTH = 256
         const val MAX_REASON_LENGTH = 512
         const val MAX_LOGGED_LENGTH = 256
+        const val MAX_TTL_SECONDS = 365L * 24 * 60 * 60
+        private const val UNADDRESSABLE_CHARS = ";%?#"
+
+        /**
+         * Caller-supplied text reaches the AUDIT log, which is line-oriented and parsed downstream.
+         * Control characters could forge whole records, and whitespace or `=` could forge fields
+         * (`1.2.3.4 ok=true` placed before the real `ok=`), so all three become `_`. The management
+         * port has no caller authentication — "the caller is trusted" is not an argument here.
+         */
+        internal fun forLog(raw: String): String {
+            val cleaned =
+                raw
+                    .map {
+                        if (it.isISOControl() || it.isWhitespace() || Character.isSpaceChar(it) ||
+                            it == '='
+                        ) {
+                            '_'
+                        } else {
+                            it
+                        }
+                    }.joinToString("")
+            return if (cleaned.length <=
+                MAX_LOGGED_LENGTH
+            ) {
+                cleaned
+            } else {
+                cleaned.take(MAX_LOGGED_LENGTH) + "…(truncated)"
+            }
+        }
     }
 }

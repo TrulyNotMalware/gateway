@@ -60,7 +60,7 @@ Anything that injects a header downstream services trust must sit **after** `-20
   an externally supplied value reach a backend is a privilege-escalation bug, not a style issue.
 
 ### Testing Requirements
-Every class here has a mirrored `*Spec.kt` under `src/test`. `SecurityFilterSpec` (528 lines) is
+Every class here has a mirrored `*Spec.kt` under `src/test`. `SecurityFilterSpec` (the largest spec) is
 the widest net — run it after any pipeline change.
 
 ## Dependencies

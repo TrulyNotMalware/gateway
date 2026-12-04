@@ -65,8 +65,10 @@ the key's TTL ran out. It used to add to the stale entry and keep its past deadl
 so a misconfigured deployment fails in the startup log rather than on the first Redis hiccup.
 
 **`scanKeys` is admin-only.** It backs the blacklist listing and is SCAN-based (Redisson iterates
-every master on a cluster), with the limit carried into the SCAN through `KeysScanOptions`. Never
-call it from the request path — it walks the keyspace. `InMemoryModule` implements it with a small
+every master on a cluster). The reactive Redisson client ignores `KeysScanOptions.limit`
+(4.8.0), so the module bounds the result with `distinct().take(limit)`, which cancels the SCAN
+once enough keys arrived; a sparse match can still walk the whole keyspace first. Never call it
+from the request path — it walks the keyspace. `InMemoryModule` implements it with a small
 `*`/`?` glob translation and drops entries whose TTL has already passed.
 
 **`scanKeys` propagates its failure** rather than degrading to an empty list, joining `exists` as

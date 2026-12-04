@@ -138,12 +138,16 @@ class ReactiveRedissonClientModule(
             }
 
     // SCAN-based (Redisson iterates every master on a cluster); never KEYS. Admin path only —
-    // the request path must not scan. The limit is carried into the SCAN itself, so a large
-    // keyspace cannot stall the caller.
+    // the request path must not scan. The reactive client ignores KeysScanOptions.limit (Redisson
+    // 4.8.0: RedissonKeysReactive reads only pattern, chunk size and type), so `take` is the bound:
+    // it cancels the SCAN once `limit` keys have arrived. SCAN may return a key twice, hence
+    // `distinct`. A sparse match can still walk the whole keyspace before `limit` keys arrive.
     override suspend fun scanKeys(pattern: String, limit: Int): List<String> =
         runCatching {
             client.keys
-                .getKeys(KeysScanOptions.defaults().pattern(pattern).limit(limit))
+                .getKeys(KeysScanOptions.defaults().pattern(pattern))
+                .distinct()
+                .take(limit.toLong())
                 .collectList()
                 .awaitSingle()
         }.rethrowCancellation()

@@ -125,14 +125,85 @@ class BlacklistEndpointSpec :
 
             `when`("a value carries newlines aimed at the audit log") {
                 val svc = BlacklistService(InMemoryModule())
-                val forged = "1.2.3.4\ndecision=BLOCK reason=FORGED ip=9.9.9.9"
+                val forged = "mallory\ndecision=BLOCK reason=FORGED ip=9.9.9.9"
                 val result =
                     endpointWith(
                         svc,
-                    ).add(type = "IP", value = forged, reason = null, ttlSeconds = null).awaitSingle()
+                    ).add(type = "USER", value = forged, reason = null, ttlSeconds = null).awaitSingle()
                 then("the write still succeeds — sanitisation is applied to the log, not the data") {
                     result["added"] shouldBe true
                     result["value"] shouldBe forged
+                }
+                then("the logged form has no line break, space or '=' left to forge a record or field") {
+                    BlacklistEndpoint.forLog(forged) shouldBe "mallory_decision_BLOCK_reason_FORGED_ip_9.9.9.9"
+                    BlacklistEndpoint.forLog("a\u2028b") shouldBe "a_b"
+                }
+            }
+
+            `when`("ttlSeconds is outside null or 1..MAX_TTL_SECONDS") {
+                val svc = BlacklistService(InMemoryModule())
+                val endpoint = endpointWith(svc)
+                val results =
+                    listOf(0L, -5L, BlacklistEndpoint.MAX_TTL_SECONDS + 1).map {
+                        endpoint.add(type = "IP", value = "1.2.3.4", reason = null, ttlSeconds = it).awaitSingle()
+                    }
+                val atMax =
+                    endpoint
+                        .add(
+                            type = "IP",
+                            value = "1.2.3.5",
+                            reason = null,
+                            ttlSeconds = BlacklistEndpoint.MAX_TTL_SECONDS,
+                        ).awaitSingle()
+                then("each is refused instead of becoming permanent or expiring at once; the maximum is kept") {
+                    results.forEach { it["error"] shouldBe "ttlSeconds must be null (no expiry) or within 1..31536000" }
+                    atMax["added"] shouldBe true
+                    svc.isBlacklisted(BlacklistType.IP, "1.2.3.4") shouldBe false
+                    svc.isBlacklisted(BlacklistType.IP, "1.2.3.5") shouldBe true
+                }
+            }
+
+            `when`("an IPv6 address is added in its compressed form") {
+                val svc = BlacklistService(InMemoryModule())
+                val endpoint = endpointWith(svc)
+                val added =
+                    endpoint
+                        .add(
+                            type = "IP",
+                            value = "2001:db8::1",
+                            reason = null,
+                            ttlSeconds = null,
+                        ).awaitSingle()
+                val checked = endpoint.check(path = arrayOf("IP", "2001:db8::1")).awaitSingle()
+                then("it is stored in the hostAddress form SecurityFilter compares against") {
+                    added["value"] shouldBe "2001:db8:0:0:0:0:0:1"
+                    svc.isBlacklisted(BlacklistType.IP, "2001:db8:0:0:0:0:0:1") shouldBe true
+                    checked["blacklisted"] shouldBe true
+                }
+            }
+
+            `when`("an IP-typed value is not an IP literal") {
+                val svc = BlacklistService(InMemoryModule())
+                val result =
+                    endpointWith(
+                        svc,
+                    ).add(type = "IP", value = "example.com", reason = null, ttlSeconds = null).awaitSingle()
+                then("it is refused without a DNS lookup") {
+                    result["error"] shouldBe "'example.com' is not an IP address literal"
+                    svc.list(BlacklistType.IP, 10) shouldBe emptyList()
+                }
+            }
+
+            `when`("a value could be stored but not addressed again over HTTP") {
+                val svc = BlacklistService(InMemoryModule())
+                val endpoint = endpointWith(svc)
+                val results =
+                    listOf("ab//cd", "/ab", "ab/", "a;b", "a%2Fb", "a?b", "a#b").map {
+                        endpoint.add(type = "API_KEY", value = it, reason = null, ttlSeconds = null).awaitSingle()
+                    }
+                then("each is refused") {
+                    results.forEach { (it["error"] as String).startsWith("value must not contain") shouldBe true }
+                    svc.list(BlacklistType.API_KEY, 10) shouldBe emptyList()
                 }
             }
 
@@ -189,6 +260,16 @@ class BlacklistEndpointSpec :
                 then("the response says it is truncated so count is not read as a total") {
                     result["count"] shouldBe 2
                     result["truncated"] shouldBe true
+                }
+            }
+
+            `when`("the entries exactly fill the limit") {
+                val svc = BlacklistService(InMemoryModule())
+                repeat(2) { svc.addIpToBlacklist("10.0.1.$it") }
+                val result = endpointWith(svc, listLimit = 2).listType(type = "IP").awaitSingle()
+                then("the listing is complete, so truncated is false") {
+                    result["count"] shouldBe 2
+                    result["truncated"] shouldBe false
                 }
             }
 

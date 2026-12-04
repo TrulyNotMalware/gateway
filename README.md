@@ -2,9 +2,10 @@
 
 ## Features
 
-- **Blacklist Filtering**: Block requests by IP, user ID or API key (an API key
-  is checked only when it is listed in `allowedApiKeys`), managed through an
-  opt-in admin endpoint on the management port
+- **Blacklist Filtering**: Block requests by IP, user ID or API key, managed
+  through an opt-in admin endpoint on the management port. An API key entry is
+  checked only for keys listed in `allowedApiKeys` and only when the client sends
+  the key — omitting the header bypasses it, so it is not a revocation mechanism
 - **Redis Integration**: Support for both Redis cluster and standalone configurations
 - **Reactive Programming**: Built with Spring WebFlux and Kotlin Coroutines
 - **Kubernetes Ready**: Includes deployment configurations for Kubernetes
@@ -171,7 +172,11 @@ therefore off by default and registers only when
 `APP_CONFIG_BLACKLIST_ADMIN_ENABLED: "true"` is set (and `blacklist` is in the
 actuator exposure list, which prod already has). Turn it on only where the CNI
 enforces NetworkPolicy. Every change is written to the `AUDIT` logger as
-`decision=BLACKLIST_ADD` / `BLACKLIST_REMOVE`; listings use SCAN, never `KEYS`.
+`decision=BLACKLIST_ADD` / `BLACKLIST_REMOVE` (without a caller identity — the
+port is unauthenticated); listings use SCAN, never `KEYS`, and return at most
+`admin-list-limit` entries per type. IPs are stored in canonical form, and
+`ttlSeconds` must be omitted (no expiry) or within one year. The local profile
+serves this endpoint on 8080 with no management port.
 
 ### Security metrics
 
@@ -179,7 +184,7 @@ Scraped from `:8081/actuator/prometheus`:
 
 | Meter | Tags | Meaning |
 |---|---|---|
-| `gateway.security.blocks` | `reason` | Requests refused (`BLACKLISTED`, `RATE_LIMITED`, `ACCESS_DENIED`) |
+| `gateway.security.blocks` | `reason` | Requests refused (`BLACKLISTED`, `RATE_LIMITED`, `ACCESS_DENIED`); under `FAIL_CLOSED` a failed check is also counted as `RATE_LIMITED` |
 | `gateway.security.check.failures` | `kind`, `failureMode`, `outcome` | The check timed out or threw and the failure stance decided |
 | `gateway.security.check.duration` | `outcome` | Time spent in the blacklist + rate-limit check alone |
 | `gateway.redis.operation.failures` | `operation`, `failureMode` | Redis calls that fell back — the only signal that `HYBRID_IN_MEMORY` is absorbing an outage |

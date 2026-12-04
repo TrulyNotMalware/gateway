@@ -1,5 +1,6 @@
 package dev.notypie.gateway.configurations
 
+import dev.notypie.gateway.service.BlacklistService
 import io.github.oshai.kotlinlogging.KotlinLogging
 import jakarta.annotation.PostConstruct
 import org.springframework.core.env.Environment
@@ -34,6 +35,13 @@ class AppConfigValidator(
                     "Leaving it as is would silently fall back to in-memory storage and split the " +
                     "blacklist across pods.",
             )
+        }
+
+        val listLimit = appConfig.blacklist.adminListLimit
+        check(listLimit in 1..BlacklistService.MAX_LIST_LIMIT) {
+            "Invalid configuration: app.config.blacklist.admin-list-limit=$listLimit must be within " +
+                "1..${BlacklistService.MAX_LIST_LIMIT}; the listing clamps it, so any other value " +
+                "would make the response's `truncated` flag wrong."
         }
 
         if (isProdProfile()) {

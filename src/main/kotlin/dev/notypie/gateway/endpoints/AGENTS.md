@@ -17,8 +17,9 @@ is operator-facing tooling, never part of the request path.
 
 ### Why an actuator endpoint and not a `@RestController`
 A controller is published on the public port (8080). Actuator endpoints bind to
-`management.server.port`, and `k8s/networkpolicy.yaml` only admits traffic to 8081 from the
-`monitoring` namespace. That port separation is the entire access control story — put nothing
+`management.server.port` when it is set — prod sets 8081, and `k8s/networkpolicy.yaml` only admits
+traffic to 8081 from the `monitoring` namespace. The local profile sets no management port and
+enables the endpoint, so locally it is served unauthenticated on 8080 (`/actuator/**` is permitted). That port separation is the entire access control story — put nothing
 here that would be unsafe for a `monitoring`-namespace workload to call.
 
 ### Three gates, all required
@@ -51,10 +52,17 @@ Keep the default off. The management port has no authentication.
   newline in a submitted value would otherwise forge whole audit records — and this port has no
   caller authentication, so "the caller is trusted" is not available as an argument.
 - `value` and `reason` are length-capped (`MAX_VALUE_LENGTH`, `MAX_REASON_LENGTH`) before any
-  write, so an unauthenticated caller cannot drive log or Redis growth with oversized fields.
+  write. That bounds each entry, not their number: an unauthenticated caller can still add many
+  distinct entries without a TTL.
+- `add` refuses what it could not undo or would store wrongly: `ttlSeconds` outside
+  `null | 1..MAX_TTL_SECONDS` (Redis rejects ≤0 while the in-memory store made it permanent), an
+  IP-typed value that is not an IP literal (`InetAddress.ofLiteral`, no DNS), and a value with an
+  empty segment or `; % ? #`, which `GET`/`DELETE` could never address. IPs are stored and looked
+  up in `hostAddress` form, the form `SecurityFilter` compares against.
 - A failed scan surfaces as an `error` field, never as `count: 0` — see `listingFor`.
 - Every mutation writes a `decision=BLACKLIST_ADD` / `BLACKLIST_REMOVE` line to the `AUDIT`
-  logger. Preserve that: it is the only record of who changed the blocklist.
+  logger. Preserve that: it is the only record of what changed. It cannot say *who* — the port
+  is unauthenticated and the line carries no caller identity.
 
 ### Testing Requirements
 `BlacklistEndpointSpec` calls the operations directly against a real `BlacklistService` over
