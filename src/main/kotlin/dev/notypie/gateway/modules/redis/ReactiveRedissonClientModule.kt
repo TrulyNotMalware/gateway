@@ -11,6 +11,7 @@ import org.redisson.api.RScript
 import org.redisson.api.RedissonReactiveClient
 import org.redisson.api.options.KeysScanOptions
 import org.redisson.client.codec.LongCodec
+import tools.jackson.core.JacksonException
 import java.time.Duration
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.cancellation.CancellationException
@@ -55,13 +56,25 @@ class ReactiveRedissonClientModule(
                 logger.error { "Failed to set key=$key ttlSeconds=$ttlSeconds, exception=${ex.message}" }
             }.isSuccess
 
+    // Not swallowed: only the blacklist admin path reads values, and a null there reads as "no such
+    // entry" (a replace would then audit the overwritten ban as `previousReason=none`). A value the
+    // codec cannot decode (written by hand with redis-cli, not as JSON) is unreadable, not an outage.
     override suspend fun get(key: String): String? =
         runCatching {
-            bucket(key).get().awaitFirstOrNull()
+            client
+                .getBucket<Any>(key)
+                .get()
+                .awaitFirstOrNull()
+                ?.toString()
         }.rethrowCancellation()
-            .onFailure { ex ->
+            .recoverCatching { ex ->
+                if (generateSequence(ex) { it.cause }.none { it is JacksonException }) throw ex
+                logger.warn { "Value of key=$key is not decodable, exception=${ex.message}" }
+                null
+            }.onFailure { ex ->
+                countRedisFailure("get")
                 logger.error { "Failed to get key=$key, exception=${ex.message}" }
-            }.getOrNull()
+            }.getOrThrow()
 
     // Deliberately NOT swallowed: `exists` backs the blacklist check. Returning a
     // fabricated `false` on Redis failure would silently disable the blacklist
@@ -76,13 +89,28 @@ class ReactiveRedissonClientModule(
                 logger.error { "Failed to check exists key=$key, exception=${ex.message}" }
             }.getOrThrow()
 
+    // Not swallowed: the admin endpoint must tell "no such entry" from "Redis is down".
+    override suspend fun setIfAbsent(key: String, value: String, ttlSeconds: Long?): Boolean =
+        runCatching {
+            val op =
+                ttlSeconds?.let { bucket(key).setIfAbsent(value, Duration.ofSeconds(it)) }
+                    ?: bucket(key).setIfAbsent(value)
+            op.awaitSingle()
+        }.rethrowCancellation()
+            .onFailure { ex ->
+                countRedisFailure("setIfAbsent")
+                logger.error { "Failed to setIfAbsent key=$key ttlSeconds=$ttlSeconds, exception=${ex.message}" }
+            }.getOrThrow()
+
+    // Not swallowed: a `false` here reads as "there was no such entry" during an outage.
     override suspend fun delete(key: String): Boolean =
         runCatching {
             bucket(key).delete().awaitSingle()
         }.rethrowCancellation()
             .onFailure { ex ->
+                countRedisFailure("delete")
                 logger.error { "Failed to delete key=$key, exception=${ex.message}" }
-            }.getOrElse { false }
+            }.getOrThrow()
 
     // Lua script ensures INCRBY + EXPIRE are atomic: the TTL is set only on the
     // first increment of a window, and a crash between the two operations cannot

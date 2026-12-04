@@ -38,6 +38,27 @@ class InMemoryModuleSpec :
             }
         }
 
+        given("InMemoryModule setIfAbsent") {
+            `when`("the key is absent, present, or present but expired") {
+                val module = InMemoryModule()
+                val first = module.setIfAbsent("k", "first", null)
+                val second = module.setIfAbsent("k", "second", 60)
+                val kept = module.get("k")
+                val keptTtl = module.remainingTtl("k")
+                module.set("expiring", "old", 1)
+                Thread.sleep(1_100)
+                val afterExpiry = module.setIfAbsent("expiring", "new", null)
+                then("only an absent or expired key is written, and a refused write changes nothing") {
+                    first shouldBe true
+                    second shouldBe false
+                    kept shouldBe "first"
+                    keptTtl shouldBe -1L
+                    afterExpiry shouldBe true
+                    module.get("expiring") shouldBe "new"
+                }
+            }
+        }
+
         given("InMemoryModule increment behavior") {
             `when`("incrementing for the first time") {
                 val mod = InMemoryModule()

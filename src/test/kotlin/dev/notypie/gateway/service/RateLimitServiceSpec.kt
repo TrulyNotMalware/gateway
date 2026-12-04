@@ -31,6 +31,15 @@ class RateLimitServiceSpec :
                 }
             }
 
+            `when`("an API key is counted") {
+                val module = InMemoryModule()
+                RateLimitService(module).checkApiKeyRateLimit("sk-live-plaintext", maxRequests = 5, windowSeconds = 60)
+                then("the Redis key carries its digest, never the key itself") {
+                    module.scanKeys("rate_limit:api_key:*", 10) shouldBe
+                        listOf("rate_limit:api_key:${apiKeyDigest("sk-live-plaintext")}")
+                }
+            }
+
             `when`("the same key is hit beyond its limit") {
                 val svc = RateLimitService(InMemoryModule())
                 repeat(5) { svc.checkIpRateLimit("1.2.3.4", maxRequests = 5, windowSeconds = 60) }

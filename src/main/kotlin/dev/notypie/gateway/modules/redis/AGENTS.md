@@ -12,7 +12,7 @@ registered is decided entirely by `@Conditional` in `../../configurations/RedisC
 
 | File | Description |
 |------|-------------|
-| `RedisModule.kt` | The interface: `set`, `get`, `exists`, `delete`, `increment`, `remainingTtl`, `scanKeys` — all `suspend` |
+| `RedisModule.kt` | The interface: `set`, `setIfAbsent`, `get`, `exists`, `delete`, `increment`, `remainingTtl`, `scanKeys` — all `suspend` |
 | `ReactiveRedissonClientModule.kt` | Production implementation over `RedissonReactiveClient` |
 | `InMemoryModule.kt` | Full `RedisModule` over `ConcurrentHashMap`; used when `redis.mode=NONE` or `blacklist.storage-mode=IN_MEMORY`. Also the standard test double |
 | `InMemoryRateLimitFallback.kt` | *Not* a `RedisModule` — only `increment` + `remainingTtl`, used by `HYBRID_IN_MEMORY` when a live Redis call throws |
@@ -31,10 +31,13 @@ if v == tonumber(ARGV[1]) then redis.call('EXPIRE', KEYS[1], ARGV[2]) end
 return v
 ```
 
-**`exists` deliberately rethrows while the others swallow.** It backs the blacklist check —
-returning a fabricated `false` on Redis failure would silently disable the blacklist regardless of
-`redisFailureMode`. Propagating lets `SecurityFilter.handleSecurityCheckFailure` apply the
-operator's configured stance. `set`/`get`/`delete` degrade quietly by design; keep that asymmetry.
+**`exists`, `get`, `setIfAbsent`, `delete` and `scanKeys` rethrow; `set` degrades quietly.**
+`exists` backs the blacklist check — returning a fabricated `false` on Redis failure would silently
+disable the blacklist regardless of `redisFailureMode`. Propagating lets
+`SecurityFilter.handleSecurityCheckFailure` apply the operator's configured stance. The other three
+serve the admin endpoint, where a fabricated answer ("already exists", "no such entry", an empty
+listing) would mislead the operator; it answers 503 instead. `set` returns `false` on failure, which
+the endpoint also turns into a 503. Keep that asymmetry.
 
 **Failure dispatch lives in `increment` and `remainingTtl`:**
 

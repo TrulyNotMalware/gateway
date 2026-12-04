@@ -364,6 +364,8 @@ class SecurityFilterSpec :
             class StallingRedisModule : RedisModule {
                 override suspend fun set(key: String, value: String, ttlSeconds: Long?): Boolean = false
 
+                override suspend fun setIfAbsent(key: String, value: String, ttlSeconds: Long?): Boolean = true
+
                 override suspend fun get(key: String): String? = null
 
                 override suspend fun exists(key: String): Boolean = false
@@ -478,6 +480,8 @@ class SecurityFilterSpec :
             // would silently turn off regardless of redisFailureMode.
             class ThrowingExistsModule : RedisModule {
                 override suspend fun set(key: String, value: String, ttlSeconds: Long?): Boolean = false
+
+                override suspend fun setIfAbsent(key: String, value: String, ttlSeconds: Long?): Boolean = true
 
                 override suspend fun get(key: String): String? = null
 
@@ -1270,6 +1274,8 @@ class SecurityFilterSpec :
             val stalling =
                 object : RedisModule {
                     override suspend fun set(key: String, value: String, ttlSeconds: Long?) = true
+
+                    override suspend fun setIfAbsent(key: String, value: String, ttlSeconds: Long?): Boolean = true
 
                     override suspend fun get(key: String): String? = null
 

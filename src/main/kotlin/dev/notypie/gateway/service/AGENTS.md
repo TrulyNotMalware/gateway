@@ -22,11 +22,12 @@ them as a wire format:
 
 | Prefix | Written by |
 |--------|-----------|
-| `blacklist:ip:` / `blacklist:user:` / `blacklist:api_key:` | `BlacklistService` |
+| `blacklist:ip:` / `blacklist:user:` | `BlacklistService` |
+| `blacklist:api_key_sha256:<sha256 hex of the key>` | `BlacklistService` — the key itself never reaches Redis, a listing or a log. The old `blacklist:api_key:` prefix held plaintext keys and is no longer read |
 | `rate_limit:ip:` / `rate_limit:user:` | `RateLimitService` |
 | `rate_limit:endpoint:<endpoint>:<identifier>` | `checkEndpointRateLimit` — identifier is `userId ?: ip ?: "anonymous"` |
 | `rate_limit:login:<ip>` | `checkLoginRateLimit` — its own prefix so it never collides with the generic IP counter |
-| `rate_limit:api_key:<key>` | `checkApiKeyRateLimit` — only reached for keys in `security.allowedApiKeys` |
+| `rate_limit:api_key:<sha256 hex of the key>` | `checkApiKeyRateLimit` — only reached for keys in `security.allowedApiKeys`; the digest because a failed increment logs its key |
 
 ### Working In This Directory
 - `checkMultipleRateLimits` fans out with `async` + `awaitAll` and folds the results with
@@ -45,6 +46,13 @@ them as a wire format:
 - `listing` (and `list`) is SCAN-backed via `RedisModule.scanKeys` and returns at most
   `MAX_LIST_LIMIT` (500) entries; it asks for one extra key so `truncated` means "more exist".
   **Never call it from the request path** — it walks the keyspace.
+- `API_KEY` entries are keyed by `apiKeyDigest(key)` under `blacklist:api_key_sha256:`; callers pass
+  the plaintext key and `displayValue` shows `sha256:<digest>`. The digests have their own prefix so
+  a plaintext key under the old `blacklist:api_key:` prefix (possible only before this change) can
+  never be listed as if it were a digest; those entries are ignored and have to be removed with
+  `redis-cli`.
+- `addIfAbsent` (`SET NX`) is the admin write; `add` overwrites and is used only for an explicit
+  replace. `find` reads one entry (reason + TTL) for the 409 and replace responses.
 - `isAnyBlacklisted(ip, userId, apiKey)` covers all three types. The `apiKey` argument **must**
   already be allowlist-validated by the caller — `SecurityFilter` passes the value it filtered
   through `security.allowedApiKeys`, never the raw header, so an arbitrary client string cannot

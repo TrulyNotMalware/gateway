@@ -11,7 +11,7 @@ is operator-facing tooling, never part of the request path.
 
 | File | Description |
 |------|-------------|
-| `BlacklistEndpoint.kt` | `@Endpoint(id = "blacklist")` — list / check / add / remove blacklist entries |
+| `BlacklistEndpoint.kt` | `@WebEndpoint(id = "blacklist")` — list / check / add / remove blacklist entries |
 
 ## For AI Agents
 
@@ -35,12 +35,26 @@ Keep the default off. The management port has no authentication.
 ### Working In This Directory
 - Operations return `Mono` built with `mono { }` — actuator supports reactive return types, and
   `BlacklistService` is `suspend`.
-- Use `@Endpoint` + `@ReadOperation`/`@WriteOperation`/`@DeleteOperation`. `@RestControllerEndpoint`
+- Use `@WebEndpoint` (or `@Endpoint` when no operation returns `WebEndpointResponse`) +
+  `@ReadOperation`/`@WriteOperation`/`@DeleteOperation`. `@RestControllerEndpoint`
   still exists in Spring Boot 4 but is deprecated; do not reach for it.
 - `@WriteOperation` parameters come from the JSON request body; `@DeleteOperation` and path-scoped
-  reads use `@Selector`. A `@DeleteOperation` cannot take a body.
-- An unknown blacklist type returns a body listing the supported values rather than throwing —
-  an operator typo should not read as a server fault.
+  reads use `@Selector`, and any other parameter comes from the query string (`?value=`). A
+  `@DeleteOperation` cannot take a body. Boot 4.2 treats a Kotlin nullable parameter as optional
+  (`Nullness.forParameter`); a non-null one is required and a request without it gets 400.
+- The endpoint is a `@WebEndpoint` and every operation returns `WebEndpointResponse`, so the status
+  carries the outcome: 400 for a rejected request (an unknown type also lists the supported values),
+  409 for an `add` of an existing entry, 503 when the store fails. Never 200 with an error body.
+- Only store calls wrapped in `store { }` become a 503 (`StoreUnavailable`); a bug elsewhere in an
+  operation, or an `IllegalArgumentException` from the service's own `require`, still surfaces as a
+  500 instead of being reported as an outage.
+- WebFlux form-decodes `?value=`, so an unencoded `+` arrives as a space. A `?value=` with a space,
+  or a blank one, is refused with 400 rather than answered for a different value; send `+` as `%2B`.
+- `add` never replaces an existing entry silently: it writes with `SET NX` and answers 409 with the
+  `existing` entry. With `"replace": true` it overwrites and returns the `previous` entry. Re-adding
+  a permanent ban with a short TTL would otherwise end it early.
+- API keys are stored as their SHA-256 digest (`BlacklistService.keyOf`) and appear in responses,
+  listings and the AUDIT log only as `sha256:<digest>`. Requests still name the key itself.
 - `check` and `remove` take `/{type}/{value}` as **one** `Match.ALL_REMAINING` selector and split
   it themselves (first segment = type, the rest rejoined with `/`). A base64 API key can contain a
   slash, so the value needs a catch-all — but do not put it behind a separate `@Selector type`:
@@ -63,14 +77,13 @@ Keep the default off. The management port has no authentication.
 - `add` refuses what it could not undo or would store wrongly: `ttlSeconds` outside
   `null | 1..MAX_TTL_SECONDS` (Redis rejects ≤0 while the in-memory store made it permanent), an
   IP-typed value that is not a dotted-quad or IPv6 literal (`InetAddress.ofLiteral`, no DNS; short
-  forms such as `127.1` are refused), and a value `GET`/`DELETE` could never address: an empty, `.`
-  or `..` segment, a control character, U+2028/U+2029, or `; % ? # \`. Boot drops empty segments;
-  Spring Security's `StrictServerWebExchangeFirewall` rejects `;`, encoded `%`, `\`, NUL/CR/LF,
-  U+2028/U+2029 and dot segments; other control characters are refused as a precaution, and `? #`
-  because an unencoded one ends the path. A standard-base64 API key that starts with
-  `/` or contains `//` therefore cannot be blacklisted through this endpoint, and neither can an
-  IPv6 peer with a zone id (`fe80::1%1`). IPs are stored and looked up in `InetAddress.hostAddress`
-  form (IPv6 uncompressed: `2001:db8:0:0:0:0:0:1`), the form `SecurityFilter` compares against.
+  forms such as `127.1` are refused), and a value with a control character or U+2028/U+2029.
+  Every other value can be addressed again with `?value=`, which `GatewayApplicationSpec` pins
+  through the real firewall; one with a space (refused in `?value=`) only through the path, as `%20`. The path form cannot carry all of them: Boot drops empty segments (a
+  leading `/`, `//`), Spring Security's `StrictServerWebExchangeFirewall` rejects `;`, encoded `%`,
+  `\` and dot segments in a path, and an unencoded `?` or `#` ends it. IPs are stored and looked up
+  in `InetAddress.hostAddress` form (IPv6 uncompressed: `2001:db8:0:0:0:0:0:1`; a numeric zone id
+  is kept: `fe80:0:0:0:0:0:0:1%1`), the form `SecurityFilter` compares against.
 - `check` answers whether `SecurityFilter` would block the value, so it looks only at the
   `hostAddress` form. `remove` deletes the value exactly as given first, so an entry written into
   Redis by hand in another form (`2001:db8::1`, `10.0.0.0/8`, `unknown`) can still be removed; only
@@ -79,15 +92,18 @@ Keep the default off. The management port has no authentication.
   `010.000.000.001` would otherwise take the live `10.0.0.1` entry with it. The response `value` and
   the audit line's `value=` name the key actually removed (`requested=` is what the caller sent). A
   short form such as `127.1` is not normalised, so `DELETE /IP/127.1` targets only that literal key.
-- A failed scan surfaces as an `error` field, never as `count: 0` — see `listingFor`.
-- Every mutation writes a `decision=BLACKLIST_ADD` / `BLACKLIST_REMOVE` line to the `AUDIT`
-  logger. Preserve that: it is the only record of what changed. It cannot say *who* — the port
-  is unauthenticated and the line carries no caller identity.
+- A failed scan surfaces as a 503 with an `error` field, never as `count: 0` — see `listingFor`.
+  A failed delete is a 503 too, never `removed: false`, which reads as "no such entry".
+- Every mutation writes a line to the `AUDIT` logger: `decision=BLACKLIST_ADD`,
+  `BLACKLIST_ADD_REFUSED` (409), `BLACKLIST_REPLACE`, `BLACKLIST_REMOVE`, or
+  `BLACKLIST_STORE_FAILED`. Preserve that: it is the only record of what changed. It cannot say
+  *who* — the port is unauthenticated and the line carries no caller identity.
 
 ### Testing Requirements
 `BlacklistEndpointSpec` calls the operations directly against a real `BlacklistService` over
 `InMemoryModule` — no Spring context, no HTTP. New operations need a case covering the happy
-path and the bad-input path.
+path and the bad-input path, with the status. Selector binding, query parameters and the firewall
+are only visible through `GatewayApplicationSpec`.
 
 ## Dependencies
 

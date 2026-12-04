@@ -159,11 +159,13 @@ Entries are managed through an actuator endpoint on the management port
 (8081), never the public one:
 
 ```
-GET    /actuator/blacklist                 # counts + entries for every type
-GET    /actuator/blacklist/{type}          # entries of one type (IP | USER | API_KEY)
-GET    /actuator/blacklist/{type}/{value}  # is this value blacklisted?
-POST   /actuator/blacklist                 # {"type","value","reason","ttlSeconds"}
+GET    /actuator/blacklist                       # counts + entries for every type
+GET    /actuator/blacklist/{type}                # entries of one type (IP | USER | API_KEY)
+GET    /actuator/blacklist/{type}/{value}        # is this value blacklisted?
+GET    /actuator/blacklist/{type}?value={value}  # the same, for any value
+POST   /actuator/blacklist                       # {"type","value","reason","ttlSeconds","replace"}
 DELETE /actuator/blacklist/{type}/{value}
+DELETE /actuator/blacklist/{type}?value={value}
 ```
 
 The management port has **no authentication**; only
@@ -171,16 +173,25 @@ The management port has **no authentication**; only
 therefore off by default and registers only when
 `APP_CONFIG_BLACKLIST_ADMIN_ENABLED: "true"` is set (and `blacklist` is in the
 actuator exposure list, which prod already has). Turn it on only where the CNI
-enforces NetworkPolicy. Every change is written to the `AUDIT` logger as
-`decision=BLACKLIST_ADD` / `BLACKLIST_REMOVE` (without a caller identity — the
-port is unauthenticated); listings use SCAN, never `KEYS`, and return at most
+enforces NetworkPolicy. Every change is written to the `AUDIT` logger as a
+`decision=BLACKLIST_*` line (without a caller identity — the port is
+unauthenticated); listings use SCAN, never `KEYS`, and return at most
 `admin-list-limit` entries per type. IPs are stored in `InetAddress.hostAddress`
 form (IPv6 uncompressed: `2001:db8:0:0:0:0:0:1`), the form the filter compares
-against; write hand-made `blacklist:ip:*` keys the same way. `ttlSeconds` must
-be omitted (no expiry) or within one year. Because the value travels in the
-URL path, values that could not be addressed again are refused (for example a
-base64 API key starting with `/` or containing `//`). The local profile
-serves this endpoint on 8080 with no management port.
+against; write hand-made `blacklist:ip:*` keys the same way. API keys are stored
+as their SHA-256 digest under `blacklist:api_key_sha256:` and shown only as
+`sha256:<digest>`. Entries under the old `blacklist:api_key:` prefix (plaintext
+keys) are no longer enforced or listed; delete them with `redis-cli`. A stored
+value that is not JSON (written with a plain `redis-cli SET`) is listed without
+a reason. `ttlSeconds` must be omitted (no expiry) or within one year.
+
+Adding a value that is already blacklisted answers 409 with the existing entry;
+send `"replace": true` to overwrite it. A rejected request answers 400 and a
+Redis failure 503. Use `?value=` for a value the path cannot carry, such as a
+base64 API key starting with `/` or containing `//`. URL-encode it
+(`curl -G --data-urlencode value=...`): an unencoded `+` decodes to a space, and
+such a request is refused with 400. The local
+profile serves this endpoint on 8080 with no management port.
 
 ### Security metrics
 

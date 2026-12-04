@@ -15,7 +15,12 @@ class BlacklistService(
         private const val BLACKLIST_KEY_PREFIX = "blacklist:"
         private const val IP_BLACKLIST_KEY = "${BLACKLIST_KEY_PREFIX}ip:"
         private const val USER_BLACKLIST_KEY = "${BLACKLIST_KEY_PREFIX}user:"
-        private const val API_KEY_BLACKLIST_KEY = "${BLACKLIST_KEY_PREFIX}api_key:"
+
+        // Digests live under their own prefix: a plaintext key written under the old `api_key:`
+        // prefix (before keys were hashed) can then never be shown as if it were a digest.
+        private const val API_KEY_BLACKLIST_KEY = "${BLACKLIST_KEY_PREFIX}api_key_sha256:"
+
+        private const val DIGEST_LABEL = "sha256:"
 
         /** Hard ceiling on the entries one admin listing returns (and reads value + TTL for). */
         const val MAX_LIST_LIMIT: Int = 500
@@ -32,7 +37,29 @@ class BlacklistService(
             BlacklistType.API_KEY -> API_KEY_BLACKLIST_KEY
         }
 
-    private fun keyOf(type: BlacklistType, value: String) = "${prefixOf(type)}$value"
+    /**
+     * An API key is stored as its SHA-256 digest, so the key itself never reaches Redis, a listing or
+     * a log. Callers pass the plaintext key; hashing happens only here.
+     */
+    private fun keyOf(type: BlacklistType, value: String): String =
+        when (type) {
+            BlacklistType.IP, BlacklistType.USER -> "${prefixOf(type)}$value"
+            BlacklistType.API_KEY -> "${prefixOf(type)}${apiKeyDigest(value)}"
+        }
+
+    /** How a value is shown in responses and logs: an API key only as `sha256:<digest>`. */
+    fun displayValue(type: BlacklistType, value: String): String =
+        when (type) {
+            BlacklistType.IP, BlacklistType.USER -> value
+            BlacklistType.API_KEY -> "$DIGEST_LABEL${apiKeyDigest(value)}"
+        }
+
+    /** A stored key suffix as shown: an API-key suffix is already the digest. */
+    private fun displayStored(type: BlacklistType, suffix: String): String =
+        when (type) {
+            BlacklistType.IP, BlacklistType.USER -> suffix
+            BlacklistType.API_KEY -> "$DIGEST_LABEL$suffix"
+        }
 
     suspend fun addIpToBlacklist(ip: String, ttlSeconds: Long? = null) =
         redisModule.set(keyOf(BlacklistType.IP, ip), "1", ttlSeconds)
@@ -57,7 +84,35 @@ class BlacklistService(
         return redisModule.set(key = keyOf(type, value), value = reason, ttlSeconds = ttlSeconds)
     }
 
-    /** @return true when an entry existed and was removed. */
+    /**
+     * Admin write that never replaces an existing entry (`SET NX`): true when stored, false when
+     * the value is already blacklisted. A store failure is thrown.
+     */
+    suspend fun addIfAbsent(
+        type: BlacklistType,
+        value: String,
+        reason: String,
+        ttlSeconds: Long? = null,
+    ): Boolean {
+        require(
+            ttlSeconds == null || ttlSeconds > 0,
+        ) { "ttlSeconds must be null (no expiry) or positive, was $ttlSeconds" }
+        return redisModule.setIfAbsent(key = keyOf(type, value), value = reason, ttlSeconds = ttlSeconds)
+    }
+
+    /** The current entry for [value], or null when there is none. The value is shown as [displayValue]. */
+    suspend fun find(type: BlacklistType, value: String): Entry? {
+        val key = keyOf(type, value)
+        val reason = redisModule.get(key)
+        val ttlSeconds = redisModule.remainingTtl(key)
+        return if (reason == null && ttlSeconds == -2L) {
+            null
+        } else {
+            Entry(value = displayValue(type, value), reason = reason, ttlSeconds = ttlSeconds)
+        }
+    }
+
+    /** @return true when an entry existed and was removed. A store failure is thrown. */
     suspend fun remove(type: BlacklistType, value: String): Boolean = redisModule.delete(keyOf(type, value))
 
     /** The entries of [listing], for callers that do not need the truncation flag. */
@@ -65,7 +120,8 @@ class BlacklistService(
 
     /**
      * Admin listing. SCAN-backed and capped at [limit] (clamped to `1..MAX_LIST_LIMIT`) — never
-     * call this from the request path. Returns the bare values with the key prefix stripped.
+     * call this from the request path. Returns the bare values with the key prefix stripped; API
+     * keys as `sha256:<digest>`.
      *
      * One extra key is requested so `truncated` means "more entries exist": comparing the size with
      * the limit called an exact fit truncated, and comparing it with an unclamped limit missed a cut.
@@ -77,7 +133,7 @@ class BlacklistService(
         val entries =
             keys.take(effectiveLimit).map { key ->
                 Entry(
-                    value = key.removePrefix(prefix),
+                    value = displayStored(type, key.removePrefix(prefix)),
                     reason = redisModule.get(key),
                     ttlSeconds = redisModule.remainingTtl(key),
                 )
