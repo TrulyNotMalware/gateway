@@ -39,6 +39,10 @@ private const val AUDIENCE = "test-audience"
 private const val IP_MAX_REQUESTS = 6
 private const val CORS = "spring.cloud.gateway.server.webflux.globalcors.cors-configurations.[/**]"
 private const val ALLOWED_ORIGIN = "https://app.example"
+private const val INTEGRATIONS_CORS =
+    "spring.cloud.gateway.server.webflux.globalcors.cors-configurations.[/integrations/**]"
+private const val CONNECTOR_ORIGIN = "https://claude.ai"
+private const val HOP_SECRET = "test-hop-secret"
 
 /**
  * The one spec that boots the application: the real WebFilter + GlobalFilter chain, routing to a
@@ -59,6 +63,11 @@ private const val ALLOWED_ORIGIN = "https://app.example"
         // share this budget.
         "app.config.security.ip-max-requests=$IP_MAX_REQUESTS",
         "app.config.security.login-max-requests=1",
+        "app.config.security.gateway-shared-secret=$HOP_SECRET",
+        // Above [/**], as in application-prod.yaml: the first matching pattern wins.
+        "$INTEGRATIONS_CORS.allowed-origins=$CONNECTOR_ORIGIN",
+        "$INTEGRATIONS_CORS.allowed-methods=POST",
+        "$INTEGRATIONS_CORS.allow-credentials=false",
         "$CORS.allowed-origins=$ALLOWED_ORIGIN",
         "$CORS.allowed-methods=GET,POST",
         "$CORS.allowed-headers=Authorization,Content-Type",
@@ -317,6 +326,103 @@ class GatewayApplicationSpec : BehaviorSpec() {
             }
         }
 
+        given("a caller of /integrations without a gateway JWT") {
+            fun callIntegrations(ip: String, path: String = "/integrations/mcp") =
+                client()
+                    .post()
+                    .uri(path)
+                    .header("X-Forwarded-For", ip)
+                    .header("X-Auth-Token", "static-token")
+
+            `when`("it posts its static token together with forged trust headers") {
+                val (status, body) =
+                    callIntegrations("10.20.1.1")
+                        .header("X-User-ID", "1")
+                        .header("X-API-Key", "forged")
+                        .header("X-Internal-Auth", "forged")
+                        .header("X-Gateway-Auth", "forged")
+                        .statusAndBody()
+                then("the backend gets the token and the hop secret, and none of the forged values") {
+                    status shouldBe HttpStatus.OK
+                    body shouldBe "X-Auth-Token=[static-token];X-Gateway-Auth=[$HOP_SECRET]"
+                }
+            }
+
+            `when`("it sends the token as a bearer token, which is not a JWT") {
+                val before = integrationCalls.get()
+                val (status, _) =
+                    callIntegrations("10.20.1.2")
+                        .header("Authorization", "Bearer static-token")
+                        .statusAndBody()
+                then("the gateway answers 401 and the backend is not called, even with X-Auth-Token present") {
+                    status shouldBe HttpStatus.UNAUTHORIZED
+                    integrationCalls.get() shouldBe before
+                }
+            }
+
+            `when`("it sends more than ip-max-requests requests") {
+                val statuses = (0..IP_MAX_REQUESTS).map { callIntegrations("10.20.1.3").statusAndBody().first }
+                val otherIp = callIntegrations("10.20.1.4").statusAndBody().first
+                then("the rate limiter stops that IP only") {
+                    statuses shouldBe List(IP_MAX_REQUESTS) { HttpStatus.OK } + HttpStatus.TOO_MANY_REQUESTS
+                    otherIp shouldBe HttpStatus.OK
+                }
+            }
+
+            `when`("it uses another method or a path outside /integrations") {
+                val get =
+                    client()
+                        .get()
+                        .uri("/integrations/mcp")
+                        .header("X-Auth-Token", "static-token")
+                        .statusAndBody()
+                        .first
+                val delete =
+                    client()
+                        .delete()
+                        .uri("/integrations/mcp")
+                        .header("X-Auth-Token", "static-token")
+                        .statusAndBody()
+                        .first
+                val others =
+                    listOf("/v1/me", "/v1/posts", "/v1/integrations/mcp", "/integrationsx/mcp")
+                        .map { callIntegrations("10.20.1.5", path = it).statusAndBody().first }
+                then("it still needs a JWT") {
+                    get shouldBe HttpStatus.UNAUTHORIZED
+                    delete shouldBe HttpStatus.UNAUTHORIZED
+                    others shouldBe List(4) { HttpStatus.UNAUTHORIZED }
+                }
+            }
+
+            `when`("it sends the connector origin") {
+                val allowed =
+                    callIntegrations("10.20.1.6")
+                        .header("Origin", CONNECTOR_ORIGIN)
+                        .exchange()
+                        .returnResult(String::class.java)
+                val otherOrigin =
+                    callIntegrations("10.20.1.6")
+                        .header("Origin", "https://evil.example")
+                        .statusAndBody()
+                        .first
+                val otherPath =
+                    client()
+                        .get()
+                        .uri("/v1/posts/ping")
+                        .header("X-Forwarded-For", "10.20.1.6")
+                        .header("Origin", CONNECTOR_ORIGIN)
+                        .statusAndBody()
+                        .first
+                then("it passes without credentials there, and is rejected everywhere else") {
+                    allowed.status shouldBe HttpStatus.OK
+                    allowed.responseHeaders.accessControlAllowOrigin shouldBe CONNECTOR_ORIGIN
+                    allowed.responseHeaders.accessControlAllowCredentials shouldBe false
+                    otherOrigin shouldBe HttpStatus.FORBIDDEN
+                    otherPath shouldBe HttpStatus.FORBIDDEN
+                }
+            }
+        }
+
         given("a browser client on an origin that is not allowed") {
             `when`("it sends a request") {
                 val result =
@@ -360,6 +466,11 @@ class GatewayApplicationSpec : BehaviorSpec() {
 
         private val slowCompleted = AtomicInteger()
 
+        private val integrationCalls = AtomicInteger()
+
+        private val authHeaders =
+            listOf("X-Auth-Token", "Authorization", "X-User-ID", "X-API-Key", "X-Internal-Auth", "X-Gateway-Auth")
+
         private val backend: DisposableServer =
             HttpServer
                 .create()
@@ -372,6 +483,16 @@ class GatewayApplicationSpec : BehaviorSpec() {
                     // Echoes what the gateway stamped, so a case can check the forwarded identity.
                     routes.get("/v1/me") { request, response ->
                         response.sendString(Mono.just(request.requestHeaders().get("X-User-ID") ?: "none"))
+                    }
+                    routes.post("/integrations/mcp") { request, response ->
+                        integrationCalls.incrementAndGet()
+                        val seen =
+                            authHeaders
+                                .associateWith { request.requestHeaders().getAll(it) }
+                                .filterValues { it.isNotEmpty() }
+                        response.sendString(
+                            Mono.just(seen.entries.joinToString(";") { (name, values) -> "$name=$values" }),
+                        )
                     }
                     routes.post("/v1/auth/login") { _, response -> response.sendString(Mono.just("logged-in")) }
                     routes.get("/v1/posts/ping") { _, response -> response.sendString(Mono.just("pong")) }
@@ -396,6 +517,9 @@ class GatewayApplicationSpec : BehaviorSpec() {
             registry.add("spring.cloud.gateway.server.webflux.routes[0].id") { "stub-backend" }
             registry.add("spring.cloud.gateway.server.webflux.routes[0].uri") { "http://localhost:${backend.port()}" }
             registry.add("spring.cloud.gateway.server.webflux.routes[0].predicates[0]") { "Path=/v1/**" }
+            registry.add("spring.cloud.gateway.server.webflux.routes[1].id") { "stub-integrations" }
+            registry.add("spring.cloud.gateway.server.webflux.routes[1].uri") { "http://localhost:${backend.port()}" }
+            registry.add("spring.cloud.gateway.server.webflux.routes[1].predicates[0]") { "Path=/integrations/**" }
         }
     }
 }
