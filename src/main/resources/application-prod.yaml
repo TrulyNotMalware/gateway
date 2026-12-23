@@ -40,6 +40,17 @@ spring:
                   basedOnPreviousValue: false
           globalcors:
             cors-configurations:
+              # First match wins: a more specific pattern must stay above '[/**]'.
+              '[/integrations/**]':
+                allowed-origins:
+                  - https://claude.ai
+                  - https://claude.com
+                allow-credentials: false
+                allowed-methods:
+                  - POST
+                allowed-headers:
+                  - Content-Type
+                  - X-Auth-Token
               '[/**]':
                 allowed-origin-patterns:
                   - ${PRJ_DOK_ORIGINS}
@@ -117,6 +128,17 @@ spring:
                   args:
                     name: file-be-cb
                     fallbackUri: forward:/fallback/generic
+
+            - id: BLOG-INTEGRATIONS
+              uri: ${PRJ_BE_URI}
+              predicates:
+                - Path=/integrations/**
+              filters:
+                - RequestSize=5000000
+                - name: CircuitBreaker
+                  args:
+                    name: blog-be-cb
+                    fallbackUri: forward:/fallback/be
 
             - id: BLOG-CACHED
               uri: ${PRJ_BE_URI}

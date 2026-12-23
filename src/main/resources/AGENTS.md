@@ -39,6 +39,7 @@ NetworkPolicy together, or neither. Narrowing to the real pod CIDR is preferred.
 | `PRJ-DOK-FILTER` | `/dok/**` | `RewritePath` strips the prefix, `RequestSize=5MB`, breaker `dok-cb` |
 | `FILE-UPLOAD` | `/v1/files/upload/**`, POST+PUT | `RequestSize=100MB`, per-route `response-timeout: 300000` |
 | `FILE-DOWNLOAD` | `/v1/files/**` | `response-timeout: 120000` |
+| `BLOG-INTEGRATIONS` | `/integrations/**` | shares breaker `blog-be-cb`; POST is public here, blog-be checks `X-Auth-Token` itself. Its CORS entry must stay above `[/**]` (first match wins) |
 | `BLOG-CACHED` | `/v1/posts/**`, `/v1/tags/**`, `/v1/search/**`, GET | adds `LocalResponseCache` 5MB / 5s |
 | `BLOG-DEFAULT` | `/v1/**` | catch-all |
 
@@ -65,7 +66,8 @@ NetworkPolicy together, or neither. Narrowing to the real pod CIDR is preferred.
   indexed env vars from the ConfigMap, and `AppConfigValidator` makes an empty list fatal in prod.
 
 ### Testing Requirements
-These files are not covered by unit tests. Validate a change by booting with the `local` profile,
+Only the `/integrations/**` route and CORS entry are covered (`ProdGatewayConfigSpec`). Validate any
+other change by booting with the `local` profile,
 or by rendering the ConfigMap env against `AppConfig`'s relaxed-binding names.
 
 ## Dependencies

@@ -61,8 +61,10 @@ import java.time.Duration
  *             file-be auth flow: GET `/v1/files/auth/public-key` (needed pre-login to
  *             RSA-encrypt the password), POST `/v1/files/auth/login`, `/v1/files/auth/refresh`,
  *             `/v1/files/auth/logout` (cookie-only — no Bearer token after access expiry),
+ *             POST `/integrations/` (blog-be checks its own static token in `X-Auth-Token`;
+ *             the same token as `Authorization: Bearer` is not a JWT and gets a 401 here),
  *             `/fallback/`, `/actuator/` (mgmt port is separate but listed for safety)
- *   - everything else under `/v1/`: requires authentication
+ *   - everything else: requires authentication
  */
 @Configuration
 @EnableWebFluxSecurity
@@ -96,6 +98,8 @@ class SecurityConfig(
                         "/v1/files/auth/refresh",
                         "/v1/files/auth/logout",
                     ).permitAll()
+                    .pathMatchers(HttpMethod.POST, "/integrations/**")
+                    .permitAll()
                     .pathMatchers(HttpMethod.OPTIONS, "/**")
                     .permitAll()
                     .pathMatchers("/fallback/**")
